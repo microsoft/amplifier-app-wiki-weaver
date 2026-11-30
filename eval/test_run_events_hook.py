@@ -62,6 +62,18 @@ import wiki_weaver.engine_runner as er  # noqa: E402
 
 
 class TestCiOverlayComposition:
+    def test_overlay_pins_the_native_agent_bash_source(self, tmp_path: Path) -> None:
+        overlay = er._ci_overlay(tmp_path)
+        assert overlay.tools == [
+            {
+                "module": "tool-bash",
+                "source": (
+                    "git+https://github.com/microsoft/amplifier-module-tool-bash"
+                    "@083f72fcac41424d4dd07947c612ff695bef0938"
+                ),
+            },
+        ]
+
     def test_overlay_carries_exactly_two_hooks(self, tmp_path: Path) -> None:
         logs_dir = tmp_path / "run-1"
         overlay = er._ci_overlay(logs_dir)

@@ -1011,6 +1011,18 @@ def _ci_overlay(logs_dir: Path) -> Any:
     return Bundle(
         name="wiki-weaver-ci",
         version="1.0.0",
+        # The runner activates tool sources before the native Agent imports
+        # its built-in Bash tool. Use the Agent-compatible revision so the
+        # runner's floating source cannot shadow the compatible installed copy.
+        tools=[
+            {
+                "module": "tool-bash",
+                "source": (
+                    "git+https://github.com/microsoft/amplifier-module-tool-bash"
+                    "@083f72fcac41424d4dd07947c612ff695bef0938"
+                ),
+            },
+        ],
         hooks=[
             {
                 "module": "hook-context-intelligence",
