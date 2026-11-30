@@ -62,17 +62,27 @@ import wiki_weaver.engine_runner as er  # noqa: E402
 
 
 class TestCiOverlayComposition:
-    def test_overlay_pins_the_native_agent_bash_source(self, tmp_path: Path) -> None:
+    def test_overlay_uses_installed_bash_source(self, tmp_path, monkeypatch):
+        module = tmp_path / "amplifier_module_tool_bash" / "__init__.py"
+        module.parent.mkdir()
+        module.touch()
+        class InstalledDistribution:
+            def locate_file(self, path):
+                return tmp_path / path
+
+        monkeypatch.setattr(er, "distribution", lambda _: InstalledDistribution())
+
         overlay = er._ci_overlay(tmp_path)
-        assert overlay.tools == [
-            {
-                "module": "tool-bash",
-                "source": (
-                    "git+https://github.com/microsoft/amplifier-module-tool-bash"
-                    "@083f72fcac41424d4dd07947c612ff695bef0938"
-                ),
-            },
-        ]
+        assert overlay.tools == [{"module": "tool-bash", "source": str(tmp_path)}]
+
+    def test_overlay_keeps_default_bash_source_when_package_is_absent(
+        self, tmp_path, monkeypatch
+    ):
+        def missing(name):
+            raise er.PackageNotFoundError(name)
+
+        monkeypatch.setattr(er, "distribution", missing)
+        assert er._ci_overlay(tmp_path).tools == []
 
     def test_overlay_carries_exactly_two_hooks(self, tmp_path: Path) -> None:
         logs_dir = tmp_path / "run-1"

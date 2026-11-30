@@ -32,6 +32,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from typing import Any
 
@@ -1007,22 +1008,23 @@ def _ci_overlay(logs_dir: Path) -> Any:
     """
     from amplifier_foundation import Bundle
 
+    # Keep Agent's built-in Bash imports on the package installed with it.
+    # The runner otherwise activates a floating Git source before Agent starts.
+    bash_tools = []
+    try:
+        bash = distribution("amplifier-module-tool-bash")
+    except PackageNotFoundError:
+        pass
+    else:
+        module = Path(bash.locate_file("amplifier_module_tool_bash/__init__.py"))
+        if module.is_file():
+            bash_tools.append({"module": "tool-bash", "source": str(module.resolve().parent.parent)})
+
     ci_cfg = load_ci_config()
     return Bundle(
         name="wiki-weaver-ci",
         version="1.0.0",
-        # The runner activates tool sources before the native Agent imports
-        # its built-in Bash tool. Use the Agent-compatible revision so the
-        # runner's floating source cannot shadow the compatible installed copy.
-        tools=[
-            {
-                "module": "tool-bash",
-                "source": (
-                    "git+https://github.com/microsoft/amplifier-module-tool-bash"
-                    "@083f72fcac41424d4dd07947c612ff695bef0938"
-                ),
-            },
-        ],
+        tools=bash_tools,
         hooks=[
             {
                 "module": "hook-context-intelligence",
