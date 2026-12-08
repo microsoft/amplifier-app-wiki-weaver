@@ -8,7 +8,17 @@ import json
 from pathlib import Path
 
 import pytest
-from rwfix import KETTLE, LENS, LENS_NEW, ORCHARD, Q_KETTLE, TEAM_NEW, make_wiki
+from rwfix import (
+    KETTLE,
+    LENS,
+    LENS_NEW,
+    ORCHARD,
+    Q_KETTLE,
+    Q_SOIL,
+    TEAM_NEW,
+    add_soil_walk,
+    make_wiki,
+)
 
 from wiki_weaver import checks as ck
 from wiki_weaver import reweave as rw
@@ -283,6 +293,91 @@ def test_an_old_may_take_in_part_of_a_citation_it_leaves_unchanged(wiki: Path):
     assert "not on the team list" not in text and text.count(Q_KETTLE) == 1
     assert rw.changed_span("abcXdef", "abcdef") == (3, 4)
     assert rw.changed_span("abc", "abXc") == (2, 2)  # a pure insertion
+
+
+def test_the_editor_keeps_lines_by_number_and_every_other_matching_line_is_counted(wiki: Path):
+    """Acceptance A, run 2: the editor of part e1.2 left one stale remark (Diego Colombo, \"not
+    on the team list\") with no replacement and no word about it. A matching line now gets a
+    replacement or a keep; a line with neither is a decision the editor did not make."""
+    entries = [
+        {"page": "a.md", "old": "x", "new": "y"},
+        {"page": "b.md", "line": 3, "keep": True},
+        {"page": "b.md", "line": "L5", "keep": True},
+        {"page": "c.md", "line": "all", "keep": True},
+        {"page": "d.md", "lines": [1, "L2"], "keep": True},
+    ]
+    reps, keeps = rw.split_keeps(entries)
+    assert reps == [entries[0]]
+    assert keeps == {"b.md": {3, 5}, "c.md": "all", "d.md": {1, 2}}
+    orchard, kettle = "source-2031-03-02-orchard-sync.md", "source-2031-03-04-kettle-planning.md"
+    item = {"patterns": ["(?i)not on the team list"], "part_pages": [orchard, kettle]}
+    before = wiki / ".wiki" / "work" / "before"
+    before.mkdir(parents=True)
+    for p in (orchard, kettle):
+        (before / p).write_text((wiki / p).read_text())
+    rw.apply_edits(
+        wiki, item, [{"page": orchard, "old": " (not on the team list)", "new": ""}], {1: ORCHARD}
+    )
+    ((line_no, line),) = rw.page_hits((wiki / kettle).read_text(), [rw.re.compile("team list")])
+    left, kept = rw.unaddressed_lines(wiki, item, {})
+    assert left == [(kettle, line_no, line)] and kept == 0
+    assert "got no replacement and is not kept" in rw.unaddressed_findings(left)[0]
+    assert rw.unaddressed_lines(wiki, item, {kettle: {line_no}}) == ([], 1)
+    assert rw.unaddressed_lines(wiki, item, {kettle: "all"}) == ([], 1)
+
+
+# ---------------------------------------------------------------- material for a new page
+
+
+def _pia(wiki: Path) -> rw.Material:
+    return rw.gather_material(wiki, rw.compile_patterns([r"\bPia\b", "Lund"]), False)
+
+
+def test_material_runs_in_date_order_one_heading_per_month(wiki: Path):
+    """Acceptance A, run 2: Samuel Lee's page cited November for 74 of its 78 citations while
+    its material ran May to November. The material now reads in date order, month by month."""
+    add_soil_walk(wiki)
+    mat = _pia(wiki)
+    rows = mat.text.splitlines()
+    assert rows[0] == "# 2031-02 \u00b7 6 lines" and rows[7] == "# 2031-03 \u00b7 2 lines"
+    assert rows[1].startswith("history/wren-talbot--2031-02-01--2031-02-28.md:")  # its own date
+    assert all(r.startswith("source-2031-02-20-soil-walk.md:") for r in rows[2:7])  # s3's date
+    assert rows[8].startswith("source-2031-03-02") and rows[9].startswith("source-2031-03-04")
+    assert (mat.lines, mat.files, mat.cut) == (8, 4, False)
+    assert mat.months == {"2031-02": [6, 6], "2031-03": [2, 2]}
+    assert mat.cited == {"2031-02": 5, "2031-03": 3}  # by the month of each cited source
+    assert mat.top["2031-02"][0] == ("source-2031-02-20-soil-walk.md", 5)
+    assert "| 2031-02 | 6 | source-2031-02-20-soil-walk.md (5)" in rw.material_months_md(mat)
+
+
+def test_a_cut_thins_every_month_instead_of_dropping_the_oldest(wiki: Path, monkeypatch):
+    assert rw.fair_shares({"a": 100, "b": 10, "c": 1000}, 300) == {"b": 10, "a": 100, "c": 190}
+    assert rw.fair_shares({"a": 100, "b": 100}, 100) == {"a": 50, "b": 50}
+    add_soil_walk(wiki)
+    whole = _pia(wiki)
+    monkeypatch.setattr(rw, "MATERIAL_MAX_CHARS", len(whole.text) // 2)
+    mat = _pia(wiki)
+    assert mat.cut and sum(kept for kept, _ in mat.months.values()) == mat.lines < whole.lines
+    assert all(kept >= 1 for kept, _ in mat.months.values())  # February keeps its share too
+    assert sum(found for _, found in mat.months.values()) == whole.lines
+    assert " lines of " in mat.text and "cut" in rw.material_months_md(mat)
+
+
+def test_a_page_that_cites_nothing_from_a_heavy_month_is_named(wiki: Path):
+    add_soil_walk(wiki)
+    mat = _pia(wiki)
+    dates = rw.SourceDates(wiki)
+    narrow = f'Pia moved the review {Q_KETTLE} and [s1: "I will draft the pear row soil survey"].'
+    gaps = rw.months_not_cited(narrow, mat.cited, dates)
+    assert gaps == [("2031-02", 5)]  # March holds 3 citations: under BREADTH_MIN, not asked for
+    finding = rw.breadth_finding("pia-lund.md", gaps, mat.cited)
+    assert finding.startswith("pia-lund.md: the page cites no source from 2031-02 (5)")
+    assert "62% of the material's citations" in finding
+    assert (
+        rw.months_not_cited(narrow + f" She keeps the soil records {Q_SOIL}.", mat.cited, dates)
+        == []
+    )
+    assert rw.months_not_cited(narrow, {}, dates) == []
 
 
 def test_an_edit_that_adds_a_citation_adds_its_source(wiki: Path):

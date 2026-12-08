@@ -167,6 +167,48 @@ def make_wiki(root: Path, lens: str = LENS) -> Path:
     return w
 
 
+SOIL = "2031-02-20 Soil Walk.md"
+SOIL_TEXT = (
+    "---\ntitle: Soil Walk\ndate: 2031-02-20\nkind: transcript\n---\n\n# Transcript: Soil Walk\n\n"
+    "Pia Lund: I look after the soil records for every orchard row we plant.\n"
+    "Pia Lund: The clay under the pear rows needs drainage before spring.\n"
+    "Pia Lund: I will send the drainage quote to Wren by the end of February.\n"
+    "Pia Lund: The apple rows drain well and need nothing this year.\n"
+    "Pia Lund: I keep the soil samples in the shed behind the kettle house.\n"
+)
+Q_SOIL = '[s3: "I look after the soil records for every orchard row"]'
+
+
+def add_soil_walk(w: Path) -> None:
+    """An older source (s3, February) and its summary page, with five lines on Pia Lund: her
+    material then spans two months, and the February one holds most of it."""
+    (w / "_sources" / SOIL).write_text(SOIL_TEXT)
+    row = {
+        "source": SOIL,
+        "source_id": 3,
+        "hash": hashlib.sha256(SOIL_TEXT.encode()).hexdigest(),
+        "status": "converged",
+        "converged": True,
+        "reason": "",
+        "failure_kind": "",
+        "failed_to": "",
+        "timestamp": "2031-03-05T00:00:00",
+    }
+    with (w / ".wiki" / ".processed.jsonl").open("a") as f:
+        f.write(json.dumps(row) + "\n")
+    lines = [
+        Q_SOIL,
+        '[s3: "The clay under the pear rows needs drainage"]',
+        '[s3: "I will send the drainage quote to Wren"]',
+        '[s3: "The apple rows drain well and need nothing"]',
+        '[s3: "I keep the soil samples in the shed"]',
+    ]
+    body = "# Soil Walk\n\n" + "".join(f"- Pia Lund on the soil {q}.\n" for q in lines)
+    (w / "source-2031-02-20-soil-walk.md").write_text(_page("Soil Walk", "source", [SOIL], body))
+    git(w, "add", "-A")
+    git(w, "commit", "-qm", "an older source")
+
+
 def snapshot(w: Path, sub: str = "") -> dict[str, str]:
     """sha256 of every file under ``w``/``sub`` (git and run output aside)."""
     base = w / sub if sub else w

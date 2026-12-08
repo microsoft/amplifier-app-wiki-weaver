@@ -13,7 +13,7 @@ from pathlib import Path
 
 import fake_models
 import pytest
-from rwfix import LENS, LENS_NEW, fake_engine, git, make_wiki, snapshot, ww
+from rwfix import LENS, LENS_NEW, add_soil_walk, fake_engine, git, make_wiki, snapshot, ww
 
 from wiki_weaver import checks as ck
 from wiki_weaver import reweave as rw
@@ -254,6 +254,65 @@ def test_a_replacement_skipped_twice_is_listed_in_the_log_and_the_plan(w: Path):
     assert "Skipped by the guards" in plan_md and "old occurs" in plan_md
     assert "not on the team list" not in (w / "source-2031-03-04-kettle-planning.md").read_text()
     assert run(w)[0] == 3  # a listed skip is not a failure: nothing left to do
+
+
+def test_a_matching_line_with_no_decision_goes_back_to_the_editor_once(w: Path):
+    baseline_then_new_lens(w)
+    code, data = run(w, mode="miss-once")
+    assert code == 0 and data["verdict"] == "converged"
+    assert data["model_calls_by_node"]["edit"] == 2  # once more, with the line named
+    assert "left with no decision" not in (w / "log.md").read_text()
+    assert not any("not on the team list" in (w / p).read_text() for p in data["pages_edited"])
+    assert "not on the team list" not in (w / "source-2031-03-04-kettle-planning.md").read_text()
+
+
+def test_a_line_left_undecided_twice_is_listed_not_held(w: Path):
+    baseline_then_new_lens(w)
+    code, data = run(w, mode="miss-always")
+    assert code == 0 and data["verdict"] == "converged" and data["baseline_advanced"] is True
+    assert data["model_calls_by_node"]["edit"] == 2
+    kettle = "source-2031-03-04-kettle-planning.md"
+    assert "Pia Lund is not on the team list." in (w / kettle).read_text()
+    assert "1 matching line(s) left with no decision: " + kettle in (w / "log.md").read_text()
+    assert "Matching lines left with no decision (1)" in (w / rw.PLAN_MD_REL).read_text()
+    assert run(w)[0] == 3
+
+
+def test_a_kept_line_is_a_decision(w: Path):
+    baseline_then_new_lens(w)
+    code, data = run(w, mode="keep-kettle")
+    assert code == 0 and data["verdict"] == "converged"
+    assert data["model_calls_by_node"]["edit"] == 1
+    assert data["pages_edited"] == ["source-2031-03-02-orchard-sync.md"]
+    assert "1 matching line(s) kept as they were" in (w / "log.md").read_text()
+
+
+def test_a_new_page_that_leaves_out_a_month_of_its_material_goes_back_once(w: Path):
+    """The page cites March only; most of Pia's material cites a February source."""
+    add_soil_walk(w)
+    baseline_then_new_lens(w)
+    code, data = run(w)
+    assert code == 0 and data["verdict"] == "converged"
+    assert data["model_calls_by_node"]["build"] == 2  # sent back once, then reported
+    assert (
+        "Months of the material the page cites nothing from: 2031-02 (5 citations)"
+        in (w / rw.PLAN_MD_REL).read_text()
+    )
+    assert (
+        "Months of the material it cites nothing from: 2031-02 (5)." in (w / "log.md").read_text()
+    )
+
+
+def test_a_page_sent_back_for_a_month_can_cover_it(w: Path):
+    add_soil_walk(w)
+    baseline_then_new_lens(w)
+    code, data = run(w, mode="wide-on-retry")
+    assert code == 0 and data["verdict"] == "converged"
+    assert data["model_calls_by_node"]["build"] == 2
+    page = (w / "pia-lund.md").read_text()
+    assert "I look after the soil records" in page
+    assert "2031-02-20 Soil Walk.md" in ck.split_frontmatter(page)[0]["sources"]
+    assert "cites nothing from" not in (w / "log.md").read_text()
 
 
 def test_an_editor_that_edits_pages_itself_is_reverted_and_held(w: Path):

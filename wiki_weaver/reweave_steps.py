@@ -34,12 +34,15 @@ from .reweave import (
     PLAN_REL,
     PLANNERS,
     RUNNABLE,
+    UNDATED,
     Ctx,
+    SourceDates,
     _short,
     append_log,
     applied_lens,
     apply_create,
     apply_edits,
+    breadth_finding,
     check_create,
     check_items,
     compile_patterns,
@@ -54,6 +57,7 @@ from .reweave import (
     jwrite,
     load_plan,
     log_entry,
+    months_not_cited,
     now_iso,
     plan_complete,
     plan_counts,
@@ -70,9 +74,12 @@ from .reweave import (
     save_plan,
     sha256_text,
     skipped_line,
+    split_keeps,
     take_items,
     take_stray,
     today,
+    unaddressed_findings,
+    unaddressed_lines,
     verified_quotes,
     verify,
     write_state,
@@ -316,15 +323,20 @@ def step_item_next(run_dir: str) -> str:
         st.journal_open("reweave", None, None, paths)
         rxs = compile_patterns(item["patterns"])
         mat = gather_material(W, rxs, bool(opts.get("sources")))
-        (work / "material.txt").write_text(mat[0])
+        (work / "material.txt").write_text(mat.text)
         (work / "sid-map.tsv").write_text(
             "".join(f"s{k}\t{v}\n" for k, v in sorted(lg.known_sources(W).items()))
         )
         (work / "item.md").write_text(render_create_item(W, plan, item, ctx, mat, opts))
-        cur.update(paths=paths, model_calls=1)
+        # the breadth check weighs the page's citations against these
+        cur.update(paths=paths, model_calls=1, material_cited=mat.cited)
         _save_cur(cur)
+        span = [m for m in mat.months if m != UNDATED]
         print(
-            f"reweave: {item['id']}: create {item['slug']}.md ({mat[1]} material lines)",
+            f"reweave: {item['id']}: create {item['slug']}.md ({mat.lines} material lines"
+            + (f", {span[0]} to {span[-1]}" if span else "")
+            + (", cut" if mat.cut else "")
+            + ")",
             file=sys.stderr,
         )
         return "create"
@@ -356,14 +368,16 @@ def step_item_next(run_dir: str) -> str:
 def step_check(run_dir: str) -> str:
     """Apply the model's output and verify the item: `pass`, or the findings and `rebuild` /
     `reedit` for one more attempt, or `hold` after the second. A failed attempt's writes go
-    back to HEAD before anything else happens. On the first attempt a replacement the guards
-    skip is a finding too, so it comes back once with the reason; on the second it is
-    skipped, and listed in log.md and plan.md."""
+    back to HEAD before anything else happens. Some findings go back once and after that are
+    only reported (log.md, plan.md): a replacement the guards skip, a matching line the
+    editor neither replaced nor kept, and a new page that cites nothing from months holding a
+    large share of its material."""
     cur = _cur()
     plan = load_plan(W)
     item = _find(plan, cur["id"])
     cur["attempts"] += 1
     cur["stage"] = "checks"
+    first = cur["attempts"] < ATTEMPTS
     owned = set(cur["paths"])
     findings = take_stray(W, item)
     ctx = Ctx.load(W)
@@ -371,7 +385,7 @@ def step_check(run_dir: str) -> str:
     verified = verified_quotes(W)
     written: list[str] = []
     result: dict = {}
-    sent_back: list[dict] = []
+    soft: list[str] = []  # back once, then reported
     if item["kind"] == "create":
         problems, written = apply_create(W, item, known)
         findings += problems
@@ -385,31 +399,43 @@ def step_check(run_dir: str) -> str:
                 "sources": len(fm.get("sources") or []),
                 "chars": len(text),
             }
+            weights = cur.get("material_cited") or {}
+            gaps = months_not_cited(text, weights, SourceDates(W, known))
+            if gaps:
+                result["months_not_cited"] = gaps
+                soft.append(breadth_finding(written[0], gaps, weights))
     else:
-        edits, problem = read_edits(W)
+        entries, problem = read_edits(W)
         if problem:
             findings.append(problem)
         else:
+            edits, keeps = split_keeps(entries)
             applied, rejected, written = apply_edits(W, item, edits, known)
+            left, kept = unaddressed_lines(W, item, keeps)
             result = {
                 "pages": written,
                 "applied": len(applied),
                 "rejected": len(rejected),
                 "rejected_edits": rejected[:50],
+                "kept": kept,
+                "unaddressed": len(left),
+                "unaddressed_lines": [f"{p} L{i}" for p, i, _ in left[:20]],
             }
             real = [r for r in rejected if r["reason"] != "no change"]
-            if cur["attempts"] < ATTEMPTS:
-                sent_back = real
             if real and not applied:
                 why = "; ".join(f"{r['page']}: {r['reason']}" for r in real[:5])
                 findings.append(
-                    "edit: no replacement could be applied" + ("" if sent_back else f": {why}")
+                    "edit: no replacement could be applied" + ("" if first else f": {why}")
                 )
+            soft += [
+                f"edit: skipped by the guards; fix it or leave it out: {skipped_line(r)}"
+                for r in real
+            ]
+            soft += unaddressed_findings(left)
     if written and not findings:
         findings += verify(W, item, written, ctx, verified)
-    findings += [
-        f"edit: skipped by the guards; fix it or leave it out: {skipped_line(r)}" for r in sent_back
-    ]
+    if first:
+        findings += soft
     if not findings:
         cur["result"] = result
         _save_cur(cur)
@@ -498,7 +524,9 @@ def step_commit(run_dir: str) -> str:
         f"created {pages[0]} ({res.get('citations', 0)} citations, {res.get('sources', 0)} sources)"
         if item["kind"] == "create"
         else f"{res.get('applied', 0)} replacement(s) on {len(pages)} page(s)"
+        + (f", {res['kept']} line(s) kept" if res.get("kept") else "")
         + (f", {res['rejected']} skipped by the guards" if res.get("rejected") else "")
+        + (f", {res['unaddressed']} left with no decision" if res.get("unaddressed") else "")
         + (f"; history note {note}" if note else "")
     )
     item.update(status=APPLIED, attempts=item.get("attempts", 0) + cur["attempts"], run_id=run.name)
@@ -523,6 +551,9 @@ def step_commit(run_dir: str) -> str:
             "attempts": cur["attempts"],
             "edits_applied": res.get("applied"),
             "edits_rejected": res.get("rejected"),
+            "lines_kept": res.get("kept"),
+            "lines_undecided": res.get("unaddressed"),
+            "months_not_cited": res.get("months_not_cited"),
             "history_note": note,
             "wall_seconds": round(time.time() - cur.get("t0", time.time()), 1),
         },

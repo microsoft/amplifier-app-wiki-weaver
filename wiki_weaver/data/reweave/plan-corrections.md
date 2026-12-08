@@ -8,7 +8,8 @@ using only what the wiki already holds.
 - **edit**: the text the correction is about, on the pages it affects. Give patterns that find
   that text, the `types` or `pages` its scope names (person pages are type `person`; source
   summary pages are type `source`), and an `instruction` for the editor: what to change and what
-  to keep.
+  to keep. The same text comes in many phrasings: search the pages in scope broadly on its own
+  words first, read what comes back, and write patterns that catch every phrasing you saw.
 - **no_change**: a correction that needs no edit on existing pages (for example one that only
   guides future writing), with why.
 

@@ -26,5 +26,8 @@ Write `.wiki/work/plan_items.json`, one JSON object:
 
 Patterns are Python regular expressions, matched line by line; begin one with `(?i)` to ignore
 case. An edit with no `pages` or `types` covers every live page, source summaries included.
+The editor decides every line an edit's patterns match (it replaces the text or keeps the line):
+a phrasing the patterns miss stays on the pages, and patterns that match far more than the text
+to change make a longer edit.
 Code checks every item before anything is written: a create's `because` must be lens text, its
 slug new, and it may not duplicate a page of its type; an edit's patterns must match live pages.

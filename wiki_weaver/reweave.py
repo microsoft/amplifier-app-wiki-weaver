@@ -68,6 +68,9 @@ ATTEMPTS = 2  # one model call, then once more with the findings
 PENDING, APPLIED, FAILED, SKIPPED = "pending", "applied", "failed", "skipped"
 RUNNABLE = (PENDING, FAILED)
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+DAY_RE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)")
+ENTRY_DATE_WINDOW = 60  # an entry's own date is in its first characters (as roll-over reads it)
+UNDATED = "undated"
 CS_HEADING_RE = re.compile(r"^## Current state\b[^\n]*$", re.MULTILINE | re.IGNORECASE)
 
 
@@ -883,6 +886,7 @@ def _item_md(i: dict) -> str:
     res = i.get("result") or {}
     if res.get("summary"):
         lines.append(f"- Result: {res['summary']}\n")
+    lines += _result_notes(res)
     if res.get("skipped"):
         lines.append(
             "- Skipped by the guards:\n"
@@ -891,6 +895,19 @@ def _item_md(i: dict) -> str:
     if i.get("findings"):
         lines.append("- Findings:\n" + "".join(f"  - {f}\n" for f in i["findings"][:10]))
     return "".join(lines)
+
+
+def _result_notes(res: dict) -> list[str]:
+    """What an applied item left for a person to look at: the months of its material a new
+    page cites nothing from, and matching lines its editor neither replaced nor kept."""
+    out = []
+    if res.get("months_not_cited"):
+        months = ", ".join(f"{m} ({n} citations)" for m, n in res["months_not_cited"])
+        out.append(f"- Months of the material the page cites nothing from: {months}\n")
+    if res.get("unaddressed"):
+        shown = ", ".join(res.get("unaddressed_lines") or [])
+        out.append(f"- Matching lines left with no decision ({res['unaddressed']}): {shown}\n")
+    return out
 
 
 # ---------------------------------------------------------------- item input
@@ -937,34 +954,159 @@ def corrections_text(wiki: Path, extra: list[tuple[str, str]] = ()) -> str:
     return "\n".join(out) or "(none)\n"
 
 
+@dataclass
+class Material:
+    """What gather found for a new page. ``text`` is material.txt: the matching lines in date
+    order under one `# YYYY-MM` heading per month. ``months`` is {month: [lines kept, lines
+    found]}, ``top`` the files most of a month's lines come from, ``cited`` the material's
+    citations counted by the month of their source (what the breadth check weighs)."""
+
+    text: str
+    lines: int
+    files: int
+    cut: bool
+    months: dict[str, list[int]] = field(default_factory=dict)
+    top: dict[str, list[tuple[str, int]]] = field(default_factory=dict)
+    cited: dict[str, int] = field(default_factory=dict)
+
+
+class SourceDates:
+    """Source id -> its date (YYYY-MM-DD, or ""), read once per source."""
+
+    def __init__(self, wiki: Path, known: dict[int, str] | None = None):
+        self.wiki = Path(wiki)
+        self.known = lg.known_sources(wiki) if known is None else known
+        self._by_file: dict[str, str] = {}
+
+    def __call__(self, sid: int) -> str:
+        name = self.known.get(sid)
+        if not name:
+            return ""
+        if name not in self._by_file:
+            self._by_file[name] = source_date(self.wiki, name)
+        return self._by_file[name]
+
+
+def line_date(rel: str, line: str, cited: list[str]) -> str:
+    """A material line's date: the date that opens it (an entry's own date, as roll-over
+    reads it), else the latest date of the sources it cites, else the first date in its
+    file's name; "" when none."""
+    m = DAY_RE.search(line[:ENTRY_DATE_WINDOW])
+    if m:
+        return m.group(1)
+    if cited:
+        return max(cited)
+    m = DAY_RE.search(Path(rel).name)
+    return m.group(1) if m else ""
+
+
+def fair_shares(sizes: dict[str, int], cap: int) -> dict[str, int]:
+    """Characters each month may keep under ``cap``: an equal share, a month that needs less
+    leaving the rest to the others, so a cut thins every month instead of dropping the oldest."""
+    out: dict[str, int] = {}
+    left, todo = cap, sorted(sizes, key=lambda k: sizes[k])
+    while todo:
+        share = left // len(todo)
+        if sizes[todo[0]] > share:
+            out.update({k: share for k in todo})
+            break
+        k = todo.pop(0)
+        out[k] = sizes[k]
+        left -= sizes[k]
+    return out
+
+
 def gather_material(
-    wiki: Path, rxs: list[re.Pattern], with_sources: bool
-) -> tuple[str, int, int, bool]:
-    """Every line on root pages, history volumes (and with --sources, raw sources) that a
-    pattern matches, as `file:line: text`. Returns (text, lines, files, cut short)."""
+    wiki: Path, rxs: list[re.Pattern], with_sources: bool, dates: SourceDates | None = None
+) -> Material:
+    """Every line on root pages (hubs and source summaries), history volumes (and with
+    --sources, raw sources) that a pattern matches, as `file:line: text`, in date order: the
+    whole period the wiki holds, oldest first, one `# YYYY-MM` heading per month (undated
+    lines last). Over MATERIAL_MAX_CHARS each month keeps an equal share, so breadth across
+    time survives a cut."""
     wiki = Path(wiki)
+    dates = dates or SourceDates(wiki)
     files = page_files(wiki) + sorted((wiki / HISTORY_DIR).glob("*.md"))
     if with_sources:
         files += sorted(p for p in (wiki / "_sources").glob("*") if p.is_file())
-    rows, size, seen, cut = [], 0, set(), False
+    found: list[tuple[str, str, int, str]] = []  # (date, file, line number, row)
+    cited: Counter = Counter()
     for f in files:
         rel = f.relative_to(wiki).as_posix()
         for i, line in enumerate(read_text(f).split("\n"), 1):
-            if any(rx.search(line) for rx in rxs):
-                row = f"{rel}:{i}: {line}"
-                if size + len(row) > MATERIAL_MAX_CHARS:
-                    cut = True
-                    break
-                rows.append(row)
-                size += len(row) + 1
-                seen.add(rel)
-        if cut:
-            break
-    return "\n".join(rows) + "\n", len(rows), len(seen), cut
+            if not any(rx.search(line) for rx in rxs):
+                continue
+            ids = {int(c.group(1)) for c in ck.CITE_RE.finditer(line)}
+            when = sorted(d for d in (dates(s) for s in ids) if d)
+            cited.update(d[:7] for d in when)
+            found.append((line_date(rel, line, when), rel, i, f"{rel}:{i}: {line}"))
+    found.sort(key=lambda r: (r[0] or "9999", r[1], r[2]))
+    by_month: dict[str, list[tuple[str, str, int, str]]] = {}
+    for r in found:
+        by_month.setdefault(r[0][:7] or UNDATED, []).append(r)
+    sizes = {m: sum(len(r[3]) + 1 for r in rs) for m, rs in by_month.items()}
+    cut = sum(sizes.values()) > MATERIAL_MAX_CHARS
+    shares = fair_shares(sizes, MATERIAL_MAX_CHARS) if cut else sizes
+    out, months, top, seen, n = [], {}, {}, set(), 0
+    for month, rs in by_month.items():
+        kept, size = [], 0
+        for r in rs:
+            if size + len(r[3]) + 1 > shares[month]:
+                break
+            kept.append(r)
+            size += len(r[3]) + 1
+        months[month] = [len(kept), len(rs)]
+        top[month] = Counter(r[1] for r in rs).most_common(3)
+        out.append(
+            f"# {month} \u00b7 {len(kept)} lines"
+            + (f" of {len(rs)}" if len(kept) < len(rs) else "")
+        )
+        out += [r[3] for r in kept]
+        seen.update(r[1] for r in kept)
+        n += len(kept)
+    return Material("\n".join(out) + "\n", n, len(seen), cut, months, top, dict(cited))
 
 
-def render_create_item(wiki: Path, plan: dict, item: dict, ctx: Ctx, mat: tuple, opts: dict) -> str:
-    _, n_lines, n_files, cut = mat
+def material_months_md(mat: Material) -> str:
+    """item.md's table of the material by month: the whole period, at a glance."""
+    rows = ["| month | lines | most of them in |", "|---|---|---|"]
+    for month, (kept, found) in mat.months.items():
+        files = ", ".join(f"{f} ({c})" for f, c in mat.top.get(month, []))
+        count = str(found) if kept == found else f"{kept} of {found} (cut)"
+        rows.append(f"| {month} | {count} | {files} |")
+    return "\n".join(rows) + "\n"
+
+
+BREADTH_SHARE = 0.10  # a month holding this share of the material's citations...
+BREADTH_MIN = 5  # ...and at least this many is cited at least once on a new page
+
+
+def months_not_cited(text: str, cited: dict[str, int], dates: SourceDates) -> list[tuple[str, int]]:
+    """The months, by source date, that hold a large share of the material's citations
+    (BREADTH_SHARE, at least BREADTH_MIN) and none of the page's: (month, citations)."""
+    total = sum(cited.values())
+    if not total:
+        return []
+    on_page = {d[:7] for d in (dates(int(c.group(1))) for c in ck.CITE_RE.finditer(text)) if d}
+    need = max(BREADTH_MIN, BREADTH_SHARE * total)
+    return [(m, n) for m, n in sorted(cited.items()) if n >= need and m not in on_page]
+
+
+def breadth_finding(name: str, gaps: list[tuple[str, int]], cited: dict[str, int]) -> str:
+    share = round(100 * sum(n for _, n in gaps) / max(1, sum(cited.values())))
+    months = ", ".join(f"{m} ({n})" for m, n in gaps)
+    return (
+        f"{name}: the page cites no source from {months}, though {share}% of the material's "
+        "citations are to sources of those months: cover the subject's standing roles and "
+        "long-running work across the whole period (material.txt, by month), not only recent "
+        "weeks; leave a month out only if nothing in it matters for this page"
+    )
+
+
+def render_create_item(
+    wiki: Path, plan: dict, item: dict, ctx: Ctx, mat: Material, opts: dict
+) -> str:
+    n_lines, n_files, cut = mat.lines, mat.files, mat.cut
     trig = next((t for t in plan["triggers"] if t["key"] == item["trigger"]), {})
     notes = [
         (f"(planned) {plan_note_name(plan, i)}", i["history_note"])
@@ -994,11 +1136,19 @@ def render_create_item(wiki: Path, plan: dict, item: dict, ctx: Ctx, mat: tuple,
         "## Material\n\n",
         (
             f"- .wiki/work/material.txt: {n_lines} lines from {n_files} files that match the plan's "
-            f"patterns ({', '.join(f'`{p}`' for p in item['patterns'])}), as file:line: text. Root "
-            "pages are hubs and source summaries (source-*.md); history/*.md are older entries "
-            "moved off hubs."
+            f"patterns ({', '.join(f'`{p}`' for p in item['patterns'])}), as file:line: text, in "
+            "date order (oldest first) under one `# YYYY-MM` heading per month: each line is "
+            "dated by the date that opens it, else by the sources it cites. Root pages are hubs "
+            "and source summaries (source-*.md); history/*.md are older entries moved off hubs."
         ),
-        " It was cut short at the size limit." if cut else "",
+        (
+            " It was cut at the size limit: every month kept an equal share of it (the table "
+            "shows what each kept)."
+            if cut
+            else ""
+        ),
+        "\n- The material by month (the whole period the wiki holds on this subject):\n\n",
+        material_months_md(mat),
         (
             "\n- .wiki/work/sid-map.tsv: source id -> _sources/ file name, for every id the wiki "
             "uses.\n"
@@ -1038,7 +1188,7 @@ def render_edit_item(plan: dict, item: dict, hits: dict[str, list[tuple[int, str
         "\n\n## Matching lines, by page\n\n",
         (
             f"{sum(len(v) for v in hits.values())} lines on {len(hits)} pages. Each line is shown "
-            "whole, as `L<number>: <line>`.\n"
+            "whole, as `L<number>: <line>`; each gets a replacement or a keep.\n"
         ),
     ]
     for name in sorted(hits, key=lambda n: (n.startswith("source-"), n)):
@@ -1124,8 +1274,79 @@ def read_edits(wiki: Path) -> tuple[list[dict] | None, str | None]:
     if isinstance(raw, dict):
         raw = raw.get("edits")
     if not isinstance(raw, list) or not all(isinstance(e, dict) for e in raw):
-        return None, "edit: edits.json is not a list of {page, old, new, why}"
+        return (
+            None,
+            "edit: edits.json is not a list of {page, old, new, why} and {page, line, keep}",
+        )
     return raw, None
+
+
+ALL_LINES = "all"
+
+
+def split_keeps(entries: list[dict]) -> tuple[list[dict], dict[str, set[int] | str]]:
+    """The editor's entries: the replacements ({page, old, new, why}), and the matching lines
+    it keeps as they are ({page, line, keep: true, why}) as {page: {line numbers}}, or
+    {page: "all"} for `"line": "all"`. `line` may be a number, "L12" or a list of them."""
+    reps: list[dict] = []
+    keeps: dict[str, set[int] | str] = {}
+    for e in entries:
+        if not e.get("keep"):
+            reps.append(e)
+            continue
+        page = str(e.get("page") or "")
+        lines = e.get("line", e.get("lines"))
+        if str(lines).strip().lower() == ALL_LINES:
+            keeps[page] = ALL_LINES
+            continue
+        nums = keeps.setdefault(page, set())
+        if isinstance(nums, set):
+            for x in lines if isinstance(lines, list) else [lines]:
+                m = re.fullmatch(r"\s*L?(\d+)\s*", str(x))
+                if m:
+                    nums.add(int(m.group(1)))
+    return reps, keeps
+
+
+def unaddressed_lines(
+    wiki: Path, item: dict, keeps: dict[str, set[int] | str]
+) -> tuple[list[tuple[str, int, str]], int]:
+    """The matching lines the editor was shown (its pages as the item found them, in
+    .wiki/work/before/) that no replacement changed and that it did not keep, as (page, line
+    number, line): each is a decision the editor did not make. Also how many matching lines
+    it kept."""
+    rxs = compile_patterns(item["patterns"])
+    before = wiki_work(wiki) / "before"
+    left: list[tuple[str, int, str]] = []
+    kept_n = 0
+    for page in item.get("part_pages") or []:
+        if not (before / page).is_file():
+            continue
+        hits = page_hits(read_text(before / page), rxs)
+        kept = keeps.get(page, set())
+        if isinstance(kept, str):  # "all": every matching line of the page kept
+            kept_n += len(hits)
+            continue
+        now = set(read_text(Path(wiki) / page).split("\n"))
+        kept_n += sum(1 for i, _ in hits if i in kept)
+        left += [(page, i, line) for i, line in hits if i not in kept and line in now]
+    return left, kept_n
+
+
+UNADDRESSED_SHOWN = 20  # lines named in the findings; the rest are counted
+
+
+def unaddressed_findings(left: list[tuple[str, int, str]]) -> list[str]:
+    out = [
+        f'edit: {page} L{i} got no replacement and is not kept; replace it, or keep it with why: "{_short(line, 160)}"'
+        for page, i, line in left[:UNADDRESSED_SHOWN]
+    ]
+    if len(left) > UNADDRESSED_SHOWN:
+        out.append(
+            f"edit: and {len(left) - UNADDRESSED_SHOWN} more matching lines with no replacement "
+            "that are not kept"
+        )
+    return out
 
 
 def apply_edits(
@@ -1321,9 +1542,17 @@ def append_log(wiki: Path, text: str) -> None:
 def log_entry(plan: dict, item: dict, result: dict) -> str:
     trig = _trigger_label(plan, item["trigger"])
     if item["kind"] == "create":
+        gaps = result.get("months_not_cited") or []
+        thin = (
+            " Months of the material it cites nothing from: "
+            + ", ".join(f"{m} ({n})" for m, n in gaps)
+            + "."
+            if gaps
+            else ""
+        )
         return (
             f"- **Created {item['slug']}.md** ({item['id']}; {trig}). {item.get('why') or ''} "
-            f"{result.get('citations', 0)} citations from {result.get('sources', 0)} sources. "
+            f"{result.get('citations', 0)} citations from {result.get('sources', 0)} sources.{thin} "
             f'Files: {item["slug"]}.md, index.md. Lens text: "{_short(item["because"], 200)}"'
         )
     part = item.get("part") or [1, 1]
@@ -1343,10 +1572,17 @@ def log_entry(plan: dict, item: dict, result: dict) -> str:
             skipped_line(r) for r in shown[:5]
         )
         rej += " (more in plan.md)" if result["rejected"] > 5 else ""
+    kept = f"; {result['kept']} matching line(s) kept as they were" if result.get("kept") else ""
+    left = (
+        f"; {result['unaddressed']} matching line(s) left with no decision: "
+        + ", ".join(result.get("unaddressed_lines") or [])
+        if result.get("unaddressed")
+        else ""
+    )
     return (
         f"- **Edited {len(pages)} page(s)** ({pid}; {trig}): {_short(item['instruction'], 240)} "
         f"Why: {item.get('why') or '(not given)'} {result.get('applied', 0)} replacement(s)"
-        f"{rej}. Files: {_names(pages)}.{note}"
+        f"{kept}{rej}{left}. Files: {_names(pages)}.{note}"
     )
 
 
