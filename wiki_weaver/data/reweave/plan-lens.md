@@ -5,8 +5,9 @@ reads as if it had been built under the lens as it is now, using only what it al
 
 - **create**: a page the lens now calls for that the wiki lacks, for example a page for a person
   the lens now names who has none, or pages of a type the lens adds. Quote the lens text that
-  calls for it in `because`, exactly as lens.md has it. Check the manifest first: a subject that
-  already has a page, under a short or a different name, gets no new page.
+  calls for it in `because`, exactly as lens.md has it, and title the page as the lens names its
+  subject (the slug follows the title). Check the manifest first: a subject that already has a
+  page, under a short or a different name, gets no new page.
 - **edit**: text on existing pages that the change makes wrong or out of date, for example remarks
   written under the old lens that someone is outside the team or has no page. Where the same kind
   of text also stands in history/ volumes, which are never edited, add a `history_note`: a short
