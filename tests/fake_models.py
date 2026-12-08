@@ -3,6 +3,7 @@ the corpus and writes what its box node writes; WW_FAKE_MODE (comma-separated) c
 
     bad-build        the builder always cites a quote no source has (the item is held)
     bad-build-once   only its first draft does (the retry passes)
+    uncited-once     the builder's first draft has a bullet with no citation (the retry passes)
     planner-junk     the plan step writes no JSON, twice (the run stops)
     edit-pages       the editor edits the page files itself instead of writing edits.json
     guard-once       the editor's first edits.json adds a replacement the guards skip
@@ -98,11 +99,13 @@ def build(c: Path) -> bool:
         if bad
         else ('[s2: "The kettle budget review moves to the fourteenth"]')
     )
+    uncited = "uncited-once" in mode and not retry
     page = (
         "---\ntitle: Pia\ntype: person\nsources: []\nlast_updated: 2031-01-01\n---\n\n"
         "# Pia Lund\n\n## Current state (as of 2031-12-31)\n\n"
         'Pia Lund drafts the pear row soil survey [s1: "I will draft the pear row soil survey"].\n\n'
-        "## Current work\n\n"
+        + ("- **Open:** the kettle review, see Current work.\n\n" if uncited else "")
+        + "## Current work\n\n"
         f"- **2031-03-04 (Kettle Planning):** she moved the kettle review {q}. See [[wren-talbot]].\n\n"
         "## Commitments\n\n"
         '- **2031-03-02 (Orchard Sync):** the soil survey [s1: "I will draft the pear row soil survey"].\n'

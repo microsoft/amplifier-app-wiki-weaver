@@ -1211,7 +1211,8 @@ def verify(
     """The item's checks: the engine's page checks (frontmatter, headings, Current state
     form, History unchanged, lens sections, kept lists, links, and every new quote verbatim
     in its source when the text is here, else standing on the wiki), plus a new page's
-    budget, and an edit's citations kept and its pages not cut by more than EDIT_MAX_SHRINK."""
+    budget and a citation on every paragraph and bullet of it, and an edit's citations kept
+    and its pages not cut by more than EDIT_MAX_SHRINK."""
     before = wiki_work(wiki) / "before"
     findings = ck.run_page_checks(
         Path(wiki),
@@ -1248,6 +1249,7 @@ def verify(
                 findings.append(f"{name}: a new page has no ## History section (code writes it)")
             if not ck.CITE_RE.search(text):
                 findings.append(f"{name}: no citations; every claim needs one")
+            findings += ck.check_uncited_lines(name, text)
     return findings
 
 

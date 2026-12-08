@@ -8,6 +8,13 @@
   summaries, copied exactly (id and words). When `_sources/` is in the job, a quote must also
   appear verbatim in the source file its id names (`.wiki/work/sid-map.tsv`); check new ones
   with grep. Never link to a source summary page; cite.
+- Every paragraph and every bullet carries at least one citation on its own line: the Current
+  state roll-up too, and an entry that repeats what another section says (repeat the citation
+  there; "see Current work" does not carry it). The one exception is a line that only links
+  pages (`See [[a]], [[b]].`). Write no lead-in or scope line without one ("Where he stands:",
+  "His own views; none is a team ruling."): put such a caveat inside a cited line. Leave out a
+  claim the material gives no words to quote for. Code refuses a page with a paragraph or bullet
+  that has no citation, and names those lines.
 - Say what the material says, with its dates and who said it; keep decided, proposed and open
   apart. Material written before the change behind this page may reflect the old lens: do not
   repeat what the change makes untrue (for example that this subject is outside the team or has

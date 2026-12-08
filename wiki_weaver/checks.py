@@ -182,6 +182,47 @@ def check_citations(
     return errs
 
 
+LIST_MARK_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+LINKS_ONLY_RE = re.compile(
+    r"^(?:see(?:\s+also)?\b)?[\s,.;:()]*(?:(?:\[\[[^\]\n]+\]\]|and)[\s,.;:()]*)+$", re.IGNORECASE
+)
+TABLE_RULE_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$")
+UNCITED_SHOWN = 40  # lines named in the findings; the rest are counted
+
+
+def check_uncited_lines(name: str, text: str) -> list[str]:
+    """Every paragraph, bullet and table row of the body carries a quoted citation. The
+    exceptions hold no claim: headings, a line that only links pages ("See [[a]], [[b]]."),
+    a table's header and rule rows, comments, rules and code. A page reweave builds is held
+    to this, so every claim on it can be checked against its source; ingest's writes are not
+    (pages it wrote before may hold uncited lines)."""
+    _, body = split_frontmatter(text)
+    lines = body.splitlines()
+    code, _ = fenced(lines)
+    bad = []
+    for i, (line, inside) in enumerate(zip(lines, code, strict=True)):
+        s = line.strip()
+        if inside or not s or s.startswith("#") or CITE_RE.search(line):
+            continue
+        if TABLE_RULE_RE.match(s) or (
+            s.startswith("|") and i + 1 < len(lines) and TABLE_RULE_RE.match(lines[i + 1])
+        ):
+            continue
+        if re.fullmatch(r"<!--.*-->|(?:-{3,}|\*{3,}|_{3,})", s):
+            continue
+        if LINKS_ONLY_RE.match(LIST_MARK_RE.sub("", s)):
+            continue
+        bad.append(s)
+    out = [f'{name}: line without a citation: "{_clip(s, 140)}"' for s in bad[:UNCITED_SHOWN]]
+    if len(bad) > UNCITED_SHOWN:
+        out.append(f"{name}: and {len(bad) - UNCITED_SHOWN} more lines without a citation")
+    return out
+
+
+def _clip(s: str, n: int) -> str:
+    return s if len(s) <= n else s[: n - 3] + "..."
+
+
 def superseded_spans(body: str) -> list[tuple[int, int]]:
     """Character spans of superseded text: `<!-- superseded: DATE -->` up to the next
     `<!-- /superseded -->`; a marker with no closing tag (the legacy line form) runs to the
@@ -581,6 +622,7 @@ def _kept_for(types: dict | None, text: str) -> list[KeptSection]:
 CHECK_KINDS = (
     ("with no condensing line", "kept_loss"),  # first: their messages quote page text
     ("kept list '", "kept_shape"),
+    ("without a citation", "uncited"),
     ("cites unknown source", "citations"),
     ("quote under 5 words", "short_quote"),
     ("not found verbatim", "citations"),

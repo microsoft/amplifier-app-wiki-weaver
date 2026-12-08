@@ -225,6 +225,15 @@ def test_a_failed_draft_gets_one_more_attempt(w: Path):
     assert data["model_calls_by_node"]["build"] == 2 and (w / "pia-lund.md").exists()
 
 
+def test_a_new_page_with_an_uncited_bullet_goes_back_to_the_builder(w: Path):
+    baseline_then_new_lens(w)
+    code, data = run(w, mode="uncited-once")
+    assert code == 0 and data["verdict"] == "converged"
+    assert data["model_calls_by_node"]["build"] == 2  # the first draft was refused
+    page = (w / "pia-lund.md").read_text()
+    assert "see Current work" not in page and ck.check_uncited_lines("pia-lund.md", page) == []
+
+
 def test_a_skipped_replacement_goes_back_to_the_editor_once(w: Path):
     baseline_then_new_lens(w)
     code, data = run(w, mode="guard-once")

@@ -307,6 +307,35 @@ def test_a_copied_quote_stands_on_the_wiki_only_when_its_source_is_absent():
     assert errs and "not found verbatim" in errs[0]
 
 
+def test_every_paragraph_and_bullet_of_a_new_page_carries_a_citation():
+    """Acceptance A, run 1: the builder wrote roll-up bullets, scope notes and \"see Current
+    work\" entries with no citation (101 lines on 8 pages). Only lines with no claim pass."""
+    cite = '[s1: "I will draft the pear row soil survey"]'
+    text = (
+        "---\ntitle: P\ntype: person\nsources: []\nlast_updated: 2031-01-01\n---\n# P\n\n"
+        f"## Current state (as of 2031-03-04)\n\nPia drafts the survey {cite}.\n\n"
+        "Where she stands:\n\n"  # a lead-in
+        f"- **Survey.** {cite}\n"
+        "- **Open asks on her:** the kettle review (see Current work).\n"  # a pointer, uncited
+        "See [[wren-talbot]], [[ivo]].\n\n"
+        "- See also [[ivo]] and [[wren-talbot]]\n\n"
+        "## Positions\n\nHer own views; none is a team ruling.\n\n"  # a scope note
+        f"| When | What |\n|---|---|\n| 2031-03-02 | {cite} |\n| 2031-03-03 | a row |\n\n"
+        "<!-- note -->\n\n---\n\n```\nnot a claim\n```\n"
+    )
+    errs = ck.check_uncited_lines("p.md", text)
+    assert [e.split(": ", 2)[2] for e in errs] == [
+        '"Where she stands:"',
+        '"- **Open asks on her:** the kettle review (see Current work)."',
+        '"Her own views; none is a team ruling."',
+        '"| 2031-03-03 | a row |"',
+    ]
+    assert {ck.check_kind(e) for e in errs} == {"uncited"}
+    many = "".join(f"- claim {n}\n" for n in range(45))
+    errs = ck.check_uncited_lines("p.md", many)
+    assert len(errs) == ck.UNCITED_SHOWN + 1 and "and 5 more lines" in errs[-1]
+
+
 def test_verified_quotes_include_history_volumes(wiki: Path):
     seen = rw.verified_quotes(wiki)
     assert (1, "The orchard sensor rollout ships on Friday") in seen
