@@ -225,6 +225,28 @@ def test_a_failed_draft_gets_one_more_attempt(w: Path):
     assert data["model_calls_by_node"]["build"] == 2 and (w / "pia-lund.md").exists()
 
 
+def test_a_skipped_replacement_goes_back_to_the_editor_once(w: Path):
+    baseline_then_new_lens(w)
+    code, data = run(w, mode="guard-once")
+    assert code == 0 and data["verdict"] == "converged"
+    assert data["model_calls_by_node"]["edit"] == 2  # once more, with the guard's reason
+    assert "skipped by the guards" not in (w / "log.md").read_text()
+    assert "not on the team list" not in (w / "source-2031-03-04-kettle-planning.md").read_text()
+
+
+def test_a_replacement_skipped_twice_is_listed_in_the_log_and_the_plan(w: Path):
+    baseline_then_new_lens(w)
+    code, data = run(w, mode="guard-always")
+    assert code == 0 and data["verdict"] == "converged" and data["baseline_advanced"] is True
+    assert data["model_calls_by_node"]["edit"] == 2
+    log = (w / "log.md").read_text()
+    assert "1 skipped by the guards: " in log and "old occurs" in log
+    plan_md = (w / rw.PLAN_MD_REL).read_text()
+    assert "Skipped by the guards" in plan_md and "old occurs" in plan_md
+    assert "not on the team list" not in (w / "source-2031-03-04-kettle-planning.md").read_text()
+    assert run(w)[0] == 3  # a listed skip is not a failure: nothing left to do
+
+
 def test_an_editor_that_edits_pages_itself_is_reverted_and_held(w: Path):
     baseline_then_new_lens(w)
     code, data = run(w, mode="edit-pages")

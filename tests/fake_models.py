@@ -5,6 +5,8 @@ the corpus and writes what its box node writes; WW_FAKE_MODE (comma-separated) c
     bad-build-once   only its first draft does (the retry passes)
     planner-junk     the plan step writes no JSON, twice (the run stops)
     edit-pages       the editor edits the page files itself instead of writing edits.json
+    guard-once       the editor's first edits.json adds a replacement the guards skip
+    guard-always     every edits.json adds it (skipped on the second attempt, and listed)
 """
 
 from __future__ import annotations
@@ -128,10 +130,15 @@ def edit(c: Path) -> bool:
             for old, new in rules.items():
                 if old in line:
                     edits.append({"page": page, "old": old, "new": new, "why": "stale remark"})
-    if "edit-pages" in _mode():
+    mode = _mode()
+    if "edit-pages" in mode:
         for e in edits:
             p = c / e["page"]
             p.write_text(p.read_text().replace(e["old"], e["new"]))
         edits = []
+    retry = (work / "findings.md").exists()
+    if edits and ("guard-always" in mode or ("guard-once" in mode and not retry)):
+        # " the " occurs more than once on every fixture page: the guards skip it
+        edits.append({"page": edits[0]["page"], "old": " the ", "new": " a ", "why": "too broad"})
     (work / "edits.json").write_text(json.dumps(edits))
     return True

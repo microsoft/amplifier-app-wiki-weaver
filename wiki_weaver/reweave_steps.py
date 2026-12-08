@@ -69,6 +69,7 @@ from .reweave import (
     render_plan_md,
     save_plan,
     sha256_text,
+    skipped_line,
     take_items,
     take_stray,
     today,
@@ -355,7 +356,9 @@ def step_item_next(run_dir: str) -> str:
 def step_check(run_dir: str) -> str:
     """Apply the model's output and verify the item: `pass`, or the findings and `rebuild` /
     `reedit` for one more attempt, or `hold` after the second. A failed attempt's writes go
-    back to HEAD before anything else happens."""
+    back to HEAD before anything else happens. On the first attempt a replacement the guards
+    skip is a finding too, so it comes back once with the reason; on the second it is
+    skipped, and listed in log.md and plan.md."""
     cur = _cur()
     plan = load_plan(W)
     item = _find(plan, cur["id"])
@@ -368,6 +371,7 @@ def step_check(run_dir: str) -> str:
     verified = verified_quotes(W)
     written: list[str] = []
     result: dict = {}
+    sent_back: list[dict] = []
     if item["kind"] == "create":
         problems, written = apply_create(W, item, known)
         findings += problems
@@ -393,13 +397,19 @@ def step_check(run_dir: str) -> str:
                 "rejected": len(rejected),
                 "rejected_edits": rejected[:50],
             }
-            if edits and not applied:
+            real = [r for r in rejected if r["reason"] != "no change"]
+            if cur["attempts"] < ATTEMPTS:
+                sent_back = real
+            if real and not applied:
+                why = "; ".join(f"{r['page']}: {r['reason']}" for r in real[:5])
                 findings.append(
-                    "edit: no replacement could be applied: "
-                    + "; ".join(f"{r['page']}: {r['reason']}" for r in rejected[:5])
+                    "edit: no replacement could be applied" + ("" if sent_back else f": {why}")
                 )
     if written and not findings:
         findings += verify(W, item, written, ctx, verified)
+    findings += [
+        f"edit: skipped by the guards; fix it or leave it out: {skipped_line(r)}" for r in sent_back
+    ]
     if not findings:
         cur["result"] = result
         _save_cur(cur)
@@ -410,14 +420,6 @@ def step_check(run_dir: str) -> str:
             f"\n## Findings after attempt {cur['attempts']}\n"
             + "".join(f"- {x}\n" for x in findings)
         )
-    if result.get("rejected_edits"):
-        with (wiki_work(W) / "findings.md").open("a") as f:
-            f.write(
-                "".join(
-                    f"- skipped: {r['page']}: {r['reason']}: {r['old']}\n"
-                    for r in result["rejected_edits"]
-                )
-            )
     cur["findings"] = findings
     if cur["attempts"] < ATTEMPTS:
         cur["model_calls"] += 1
@@ -501,6 +503,8 @@ def step_commit(run_dir: str) -> str:
     )
     item.update(status=APPLIED, attempts=item.get("attempts", 0) + cur["attempts"], run_id=run.name)
     item["result"] = {**{k: v for k, v in res.items() if k != "rejected_edits"}, "summary": summary}
+    if res.get("rejected_edits"):
+        item["result"]["skipped"] = res["rejected_edits"][:20]
     item.pop("findings", None)
     save_plan(W, plan)
     st.commit_paths(paths, f"reweave: {item['id']} {summary}"[:200])

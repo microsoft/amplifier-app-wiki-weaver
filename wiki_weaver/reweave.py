@@ -883,6 +883,11 @@ def _item_md(i: dict) -> str:
     res = i.get("result") or {}
     if res.get("summary"):
         lines.append(f"- Result: {res['summary']}\n")
+    if res.get("skipped"):
+        lines.append(
+            "- Skipped by the guards:\n"
+            + "".join(f"  - {skipped_line(r)}\n" for r in res["skipped"])
+        )
     if i.get("findings"):
         lines.append("- Findings:\n" + "".join(f"  - {f}\n" for f in i["findings"][:10]))
     return "".join(lines)
@@ -1127,9 +1132,9 @@ def apply_edits(
     wiki: Path, item: dict, edits: list[dict], known: dict[int, str]
 ) -> tuple[list[dict], list[dict], list[str]]:
     """Apply each replacement with the guards: the page is one of this part's pages; `old`
-    occurs exactly once there, outside the frontmatter and every citation. A replacement
-    that fails a guard is skipped and listed. Cited sources the new text adds are added to
-    `sources:`. Returns (applied, rejected, paths written)."""
+    occurs exactly once there; the text it changes is outside the frontmatter and every
+    citation. A replacement that fails a guard is skipped and listed. Cited sources the new
+    text adds are added to `sources:`. Returns (applied, rejected, paths written)."""
     allowed = set(item.get("part_pages") or [])
     texts: dict[str, str] = {}
     applied, rejected = [], []
@@ -1171,12 +1176,29 @@ def _edit_guard(wiki, page, old, new, allowed, texts) -> str | None:
     if n != 1:
         return f"old occurs {n} times on the page (it must occur exactly once)"
     pos = text.find(old)
+    a, b = changed_span(old, new)
+    a, b = pos + a, pos + b
     m = FRONTMATTER_RE.match(text)
-    if m and pos < m.end():
-        return "old is in the frontmatter, which code keeps"
-    if any(c.start() < pos + len(old) and pos < c.end() for c in ck.CITE_RE.finditer(text)):
-        return "old overlaps a citation; citations are never edited"
+    if m and a < m.end():
+        return "the change is in the frontmatter, which code keeps"
+    for c in ck.CITE_RE.finditer(text):
+        if (c.start() < b and a < c.end()) if a < b else (c.start() < a < c.end()):
+            return "the change touches a citation; citations are never edited"
     return None
+
+
+def changed_span(old: str, new: str) -> tuple[int, int]:
+    """The part of `old` a replacement changes: `old` minus the start and the end it shares
+    with `new`, as offsets into `old` (equal offsets: a pure insertion). An `old` that takes
+    in part of a citation for context, unchanged, does not touch the citation."""
+    n = min(len(old), len(new))
+    p = 0
+    while p < n and old[p] == new[p]:
+        p += 1
+    s = 0
+    while s < n - p and old[-1 - s] == new[-1 - s]:
+        s += 1
+    return p, len(old) - s
 
 
 def verify(
@@ -1312,12 +1334,24 @@ def log_entry(plan: dict, item: dict, result: dict) -> str:
     )
     if not pages:
         return f"- **{pid}: nothing to change on live pages** ({trig}). {item['instruction']}{note}"
-    rej = f"; {result['rejected']} skipped by the guards" if result.get("rejected") else ""
+    rej = ""
+    if result.get("rejected"):
+        shown = result.get("rejected_edits") or result.get("skipped") or []
+        rej = f"; {result['rejected']} skipped by the guards: " + "; ".join(
+            skipped_line(r) for r in shown[:5]
+        )
+        rej += " (more in plan.md)" if result["rejected"] > 5 else ""
     return (
         f"- **Edited {len(pages)} page(s)** ({pid}; {trig}): {_short(item['instruction'], 240)} "
         f"Why: {item.get('why') or '(not given)'} {result.get('applied', 0)} replacement(s)"
         f"{rej}. Files: {_names(pages)}.{note}"
     )
+
+
+def skipped_line(r: dict) -> str:
+    """One replacement the guards skipped, for log.md and plan.md: page, reason, its `old`."""
+    old = str(r.get("old") or "").replace("`", "'")
+    return f"{r.get('page')}: {r.get('reason')} (`{old}`)"
 
 
 # ---------------------------------------------------------------- record

@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 import pytest
-from rwfix import KETTLE, LENS, LENS_NEW, ORCHARD, TEAM_NEW, make_wiki
+from rwfix import KETTLE, LENS, LENS_NEW, ORCHARD, Q_KETTLE, TEAM_NEW, make_wiki
 
 from wiki_weaver import checks as ck
 from wiki_weaver import reweave as rw
@@ -253,12 +253,36 @@ def test_edit_guards_apply_only_safe_replacements(wiki: Path):
     assert [a["old"] for a in applied] == [" (not on the team list)"]
     assert [r["reason"] for r in rejected] == [
         "old occurs 4 times on the page (it must occur exactly once)",
-        "old overlaps a citation; citations are never edited",
-        "old is in the frontmatter, which code keeps",
+        "the change touches a citation; citations are never edited",
+        "the change is in the frontmatter, which code keeps",
         "not one of this item's pages",
         "no change",
     ]
     assert written == [page] and "not on the team list" not in (wiki / page).read_text()
+
+
+def test_an_old_may_take_in_part_of_a_citation_it_leaves_unchanged(wiki: Path):
+    """Acceptance A's two skipped edits: `old` ran on into the citation after the remark."""
+    page = "source-2031-03-04-kettle-planning.md"
+    item = {"part_pages": [page]}
+    edits = [
+        {"page": page, "old": '"The kettle budget', "new": '"The new kettle budget'},  # inserts
+        {"page": page, "old": 'fourteenth"]. Pia', "new": 'fifteenth"]. Pia'},  # changes one
+        {
+            "page": page,
+            "old": 'fourteenth"]. Pia Lund is not on the team list.',
+            "new": 'fourteenth"].',
+        },
+    ]
+    applied, rejected, written = rw.apply_edits(wiki, item, edits, {1: ORCHARD, 2: KETTLE})
+    assert len(applied) == 1 and written == [page]
+    assert [r["reason"] for r in rejected] == [
+        "the change touches a citation; citations are never edited"
+    ] * 2
+    text = (wiki / page).read_text()
+    assert "not on the team list" not in text and text.count(Q_KETTLE) == 1
+    assert rw.changed_span("abcXdef", "abcdef") == (3, 4)
+    assert rw.changed_span("abc", "abXc") == (2, 2)  # a pure insertion
 
 
 def test_an_edit_that_adds_a_citation_adds_its_source(wiki: Path):
