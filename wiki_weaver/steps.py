@@ -1,4 +1,4 @@
-"""Tool-node glue for the three graphs: deterministic shell steps, no inference.
+"""Tool-node glue for the four graphs: deterministic shell steps, no inference.
 
 Each graph's parallelogram nodes run ``"$py" -m wiki_weaver.steps <step> [args]`` with the
 corpus as the working directory. A step prints one routing token on its last stdout line.
@@ -672,8 +672,16 @@ _HTTP_RE = re.compile(r"\b(?:Error code|status(?: code)?|HTTP)[: ]+([45]\d\d)\b"
 def model_failure(run_dir: Path, node: str) -> tuple[str, str]:
     """(failure_kind, reason) for a failed model step, from
     ``<run_dir>/engine/<node>/status.json``: ``<node>: model step failed — <cause>``."""
+    return model_failure_from(Path(run_dir) / "engine" / node / "status.json", node)
+
+
+def model_failure_from(status_json: Path, node: str) -> tuple[str, str]:
+    """`model_failure` from the engine's status.json for ``node`` at that path."""
     base = f"{node}: model step failed"
-    st = jread(Path(run_dir) / "engine" / node / "status.json", {}) or {}
+    try:
+        st = jread(Path(status_json), {}) or {}
+    except (OSError, ValueError):
+        st = {}
     if not isinstance(st, dict):
         return lg.KIND_MODEL_STEP, base
     fr = str(st.get("failure_reason") or "").strip()
@@ -1547,6 +1555,37 @@ STEP_ENV = {
     "ask_read": ("ASK_DIR",),
     "ask_emit": ("ASK_DIR", "FMT"),
 }
+
+# reweave's steps (pipeline/reweave.dot) live in wiki_weaver.reweave_steps, which builds on
+# this module; each is imported when it runs.
+REWEAVE_STEPS = (
+    "rw_begin",
+    "rw_plan_next",
+    "rw_plan_take",
+    "rw_plan_check",
+    "rw_item_next",
+    "rw_check",
+    "rw_commit",
+    "rw_hold",
+    "rw_record",
+)
+
+
+def _reweave_step(name: str):
+    def run(*args: str) -> str:
+        from . import reweave_steps
+
+        return reweave_steps.STEPS[name](*args)
+
+    run.__name__ = name
+    return run
+
+
+STEPS.update({name: _reweave_step(name) for name in REWEAVE_STEPS})
+STEP_ENV.update(
+    {name: ("RUN_DIR", "DRY_RUN", "SOURCES", "PREVIOUS_LENS") if name == "rw_begin" else ("RUN_DIR",)
+     for name in REWEAVE_STEPS}
+)  # fmt: skip
 
 
 def main(argv: list[str] | None = None) -> None:

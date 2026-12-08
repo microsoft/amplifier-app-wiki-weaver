@@ -109,7 +109,8 @@ def test_every_failure_kind_written_in_code_is_a_member() -> None:
 
 
 def test_errored_entries_carry_a_kind() -> None:
-    assert rs.ERRORED_KINDS == {"preflight", "recovery", "usage", "engine", "interrupted"}
+    # `lint` is reweave's (a run that left new lint errors); ingest never writes it
+    assert rs.ERRORED_KINDS == {"preflight", "recovery", "usage", "engine", "interrupted", "lint"}
     for where, v in _errored_appends():
         assert isinstance(v, ast.Dict), f"{where}: errored entry is not a dict literal"
         keys = {k.value for k in v.keys if isinstance(k, ast.Constant)}

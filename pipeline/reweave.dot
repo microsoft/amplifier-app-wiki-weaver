@@ -1,0 +1,123 @@
+// WikiWeaver V4 - reweave: bring an existing wiki in line with its lens and its standing
+// corrections, from what the wiki already holds (wiki_weaver/reweave.py).
+//   rw_begin: plan, apply a pending plan as reviewed, or stop (a dry run with a plan pending).
+//   Planning, once per planner with triggers (lens, corrections):
+//     rw_plan_next -> plan (MODEL) -> rw_plan_take -> rw_plan_next ... -> rw_plan_check, which
+//     checks every item, writes .wiki/reweave/plan.json and plan.md, and stops a dry run.
+//   Per item, creates first: rw_item_next (journal, gather) -> build | edit (MODEL) -> rw_check
+//     (apply + verify): pass -> rw_commit | first failure -> the model once more with the
+//     findings | second -> rw_hold (writes back to HEAD, item failed). The other items go on.
+//   rw_record: lint against the run's start; the lens and corrections are recorded as applied
+//     only when every item is applied or skipped.
+// Every inference is a box node. Every parallelogram runs deterministic glue
+// (python -m wiki_weaver.steps), never a model. The CLI holds the ingest lock for the run.
+//
+// Run from the corpus directory (`wiki-weaver reweave` does this):
+//   dot-runner run reweave.dot --cwd . --param py=<python with wiki_weaver> \
+//     --param run_dir=<abs run dir> --param dry_run=0|1 --param sources=0|1 \
+//     --param previous_lens=<file or ->
+
+digraph WikiWeaverReweave {
+    graph [
+        goal="Bring the existing wiki in line with its lens and its standing corrections, building and editing pages only from what the wiki already holds, every change verified.",
+        params="py, run_dir, dry_run, sources, previous_lens",
+        default_max_retries=2,
+        default_fidelity="truncate",
+        model_stylesheet=".strong { llm_provider: anthropic; llm_model: opus; } .large-context { llm_provider: anthropic; llm_model: sonnet; }"
+    ]
+
+    start [shape=Mdiamond]
+    done  [shape=Msquare]
+
+    rw_begin [shape=parallelogram, max_retries=0,
+        tool_command="\"$PY\" -m wiki_weaver.steps rw_begin", tool_env="py,run_dir,dry_run,sources,previous_lens"]
+
+    rw_plan_next [shape=parallelogram, max_retries=0,
+        tool_command="\"$PY\" -m wiki_weaver.steps rw_plan_next", tool_env="py,run_dir"]
+
+    plan [shape=box, timeout="1800s", class="strong", fidelity="truncate",
+        prompt="You plan a reweave: bringing an existing wiki in line with a change to its lens or to its standing corrections, using only what the wiki already holds. Read .wiki/work/plan_input.md: what this planner plans and the form of the plan, the change, the lens, the standing corrections, a manifest of the wiki's pages and its index. Read and grep the wiki's pages (*.md at the root, history/*.md) as you need, to see what they say and how widely, and test your patterns against them. Plan what the change calls for and nothing else. Write .wiki/work/plan_items.json in the form plan_input.md gives. Do not create or edit any other file."]
+
+    rw_plan_take [shape=parallelogram, max_retries=0,
+        tool_command="\"$PY\" -m wiki_weaver.steps rw_plan_take", tool_env="py,run_dir"]
+
+    rw_plan_check [shape=parallelogram, max_retries=0,
+        tool_command="\"$PY\" -m wiki_weaver.steps rw_plan_check", tool_env="py,run_dir"]
+
+    rw_item_next [shape=parallelogram, max_retries=0,
+        tool_command="\"$PY\" -m wiki_weaver.steps rw_item_next", tool_env="py,run_dir"]
+
+    build [shape=box, timeout="2400s", class="large-context", fidelity="truncate",
+        prompt="You build one new wiki page from what the wiki already holds. Read .wiki/work/item.md: the page to build and why, its type as the lens describes it, a page of that type to follow for shape, how to build it, the change behind it, the standing corrections and the lens. The material, .wiki/work/material.txt, is every line on the wiki's pages and history volumes that mentions the subject, as file:line: text; it can be large, so grep it, and read the pages around the lines that matter. If .wiki/work/findings.md exists, an earlier draft (.wiki/work/draft.md) failed checks: fix every finding. Write the page to .wiki/work/draft.md, and one sentence on what the page holds, for the wiki's index, to .wiki/work/index_line.txt. Do not create or edit any other file."]
+
+    edit [shape=box, timeout="1800s", class="strong", fidelity="truncate",
+        prompt="You apply one planned change to existing wiki pages. Read .wiki/work/item.md: the instruction and why, how to edit, the change behind it, and every matching line on each page, shown whole with its line number. If .wiki/work/findings.md exists, an earlier attempt failed checks: fix every finding. Write .wiki/work/edits.json: a JSON list of replacements, each {\"page\": \"<file>.md\", \"old\": \"<text copied exactly from the line>\", \"new\": \"<what replaces it>\", \"why\": \"<short reason>\"}. Change only what the instruction calls for, and keep the facts around it. An empty list means nothing needs changing. Do not create or edit any other file."]
+
+    rw_check [shape=parallelogram, max_retries=0,
+        tool_command="\"$PY\" -m wiki_weaver.steps rw_check", tool_env="py,run_dir"]
+
+    rw_commit [shape=parallelogram, max_retries=0,
+        tool_command="\"$PY\" -m wiki_weaver.steps rw_commit", tool_env="py,run_dir"]
+
+    rw_hold [shape=parallelogram, max_retries=0,
+        tool_command="\"$PY\" -m wiki_weaver.steps rw_hold", tool_env="py,run_dir"]
+
+    rw_record [shape=parallelogram, max_retries=0,
+        tool_command="\"$PY\" -m wiki_weaver.steps rw_record", tool_env="py,run_dir"]
+
+    // Loud terminal: a glue step itself broke, or a planner gave no usable plan twice.
+    stop [shape=parallelogram, max_retries=0,
+        tool_command="echo 'reweave stopped: a deterministic step failed; see the run logs' >&2; exit 1"]
+
+    // ---------------- begin
+    start    -> rw_begin
+    rw_begin -> rw_plan_next [condition="context.tool.last_line=plan && outcome=success"]
+    rw_begin -> rw_item_next [condition="context.tool.last_line=apply && outcome=success"]
+    rw_begin -> done         [condition="context.tool.last_line=planned && outcome=success", label="dry run: plan pending"]
+    rw_begin -> done         [condition="context.tool.last_line=nothing && outcome=success", label="nothing to do"]
+    rw_begin -> stop         [condition="outcome=fail"]
+
+    // ---------------- plan, one planner at a time
+    rw_plan_next -> plan          [condition="context.tool.last_line=plan && outcome=success"]
+    rw_plan_next -> rw_plan_check [condition="context.tool.last_line=done && outcome=success"]
+    rw_plan_next -> stop          [condition="outcome=fail"]
+    plan         -> rw_plan_take
+    plan         -> stop          [condition="outcome=fail", label="model step failed"]
+    rw_plan_take -> rw_plan_next  [condition="context.tool.last_line=next && outcome=success", loop_restart="true", label="next planner"]
+    rw_plan_take -> plan          [condition="context.tool.last_line=retry && outcome=success", label="once more: the plan was not usable"]
+    rw_plan_take -> stop          [condition="outcome=fail"]
+    rw_plan_check -> done         [condition="context.tool.last_line=planned && outcome=success", label="dry run: plan.md written"]
+    rw_plan_check -> rw_item_next [condition="context.tool.last_line=apply && outcome=success"]
+    rw_plan_check -> rw_record    [condition="context.tool.last_line=record && outcome=success", label="nothing to run"]
+    rw_plan_check -> stop         [condition="outcome=fail"]
+
+    // ---------------- per item
+    rw_item_next -> build     [condition="context.tool.last_line=create && outcome=success"]
+    rw_item_next -> edit      [condition="context.tool.last_line=edit && outcome=success"]
+    rw_item_next -> rw_commit [condition="context.tool.last_line=direct && outcome=success", label="no model call needed"]
+    rw_item_next -> rw_record [condition="context.tool.last_line=done && outcome=success"]
+    rw_item_next -> stop      [condition="outcome=fail"]
+
+    build -> rw_check
+    build -> rw_hold [condition="outcome=fail", label="model step failed"]
+    edit  -> rw_check
+    edit  -> rw_hold [condition="outcome=fail", label="model step failed"]
+
+    rw_check -> rw_commit [condition="context.tool.last_line=pass && outcome=success"]
+    rw_check -> build     [condition="context.tool.last_line=rebuild && outcome=success", label="once more, with findings"]
+    rw_check -> edit      [condition="context.tool.last_line=reedit && outcome=success", label="once more, with findings"]
+    rw_check -> rw_hold   [condition="context.tool.last_line=hold && outcome=success", label="failed twice"]
+    rw_check -> stop      [condition="outcome=fail"]
+
+    // bounded back-edges: one per item; rw_item_next runs at most 25 items a run
+    rw_commit -> rw_item_next [condition="outcome=success", loop_restart="true", label="next item"]
+    rw_commit -> stop         [condition="outcome=fail"]
+    rw_hold   -> rw_item_next [condition="outcome=success", loop_restart="true", label="next item"]
+    rw_hold   -> stop         [condition="outcome=fail"]
+
+    // ---------------- after the items
+    rw_record -> done [condition="outcome=success"]
+    rw_record -> stop [condition="outcome=fail"]
+
+    stop -> done [condition="outcome=fail", label="loud exit"]
+}

@@ -60,7 +60,8 @@ EXIT_FOR_VERDICT = {
 
 
 # errored[] entries are run-level problems, not sources: each carries one of these kinds.
-ERRORED_KINDS = frozenset({"preflight", "recovery", "usage", "engine", "interrupted"})
+# `lint` is reweave's: a run that left new `wiki-weaver lint` errors (its baseline holds).
+ERRORED_KINDS = frozenset({"preflight", "recovery", "usage", "engine", "interrupted", "lint"})
 
 # failed[].errors keeps at most this many entries; `reason` stays the short summary.
 ERRORS_CAP = 50
