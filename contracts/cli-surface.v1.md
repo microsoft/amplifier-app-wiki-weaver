@@ -89,6 +89,15 @@ contract fixes what callers touch so the engine can change freely underneath.
 ## What v1 deliberately does NOT freeze
 
 - The `feedback` verb and its flags — promoted when an upstream app or Team Pulse calls it.
+- The `reweave` verb — promoted, as one clause, when Team Pulse's job calls it. Today:
+  `reweave --wiki <dir> [--dry-run] [--sources] [--replan] [--mark-applied] [--previous-lens
+  FILE]`; it holds the ingest lock; exit codes as clause 10 (0 items applied, or a plan
+  written by `--dry-run`, or the baseline marked; 1 infrastructure, preflight, or a wiki that
+  is not whole; 2 usage, or no baseline; 3 nothing to do; 5 items attempted, none applied; 75
+  locked); one `.wiki/runs/reweave-<ts>/result.json` per invocation in clause 12's shape plus
+  `kind: "reweave"`, `trigger`, `items`, `pages_created`, `pages_edited`, `history_notes` and
+  `baseline_advanced` (its `errored[]` may also carry kind `lint`), copied to
+  `.wiki/last-reweave.json`. `ingest-*` results and `last-run.json` are unchanged by it.
 - Other verbs (`lint`, `migrate`, `schedule`, `supervise`) and unlisted flags —
   promoted when a caller outside this repository uses one.
 - Human-readable stdout and stderr — never promoted; parse `--json` and files.
