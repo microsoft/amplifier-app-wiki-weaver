@@ -14,6 +14,11 @@
   covers: recent weeks may have more detail, but they do not crowd out earlier work that still
   defines the subject. Code sends back a page that cites nothing from months holding a large
   share of the material.
+- Cover the topics the material comes from, too: the Material section lists its hubs (a page
+  with the history volumes rolled off it), largest first. Say what the subject does in each of
+  the larger ones, cited from those lines, and link the hub as `[[slug]]`. Code sends back a
+  page that neither cites from nor links a hub supplying a large share of the material (the
+  table marks those).
 - Every claim comes from the material and carries a citation, `[s<id>: "five or more words
   copied exactly"]`. Reuse citations that stand on the wiki's pages, history volumes or source
   summaries, copied exactly (id and words). When `_sources/` is in the job, a quote must also

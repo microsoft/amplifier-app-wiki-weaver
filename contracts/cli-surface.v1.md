@@ -95,8 +95,10 @@ contract fixes what callers touch so the engine can change freely underneath.
   written by `--dry-run`, or the baseline marked; 1 infrastructure, preflight, or a wiki that
   is not whole; 2 usage, or no baseline; 3 nothing to do; 5 items attempted, none applied; 75
   locked); one `.wiki/runs/reweave-<ts>/result.json` per invocation in clause 12's shape plus
-  `kind: "reweave"`, `trigger`, `items`, `pages_created`, `pages_edited`, `history_notes` and
-  `baseline_advanced` (its `errored[]` may also carry kind `lint`), copied to
+  `kind: "reweave"`, `trigger`, `items`, `pages_created`, `pages_edited`, `history_notes`,
+  `baseline_advanced` and `warnings` (what a new page was kept with after its second attempt:
+  months of its material it cites nothing from, topic hubs it neither cites from nor links;
+  its `errored[]` may also carry kind `lint`), copied to
   `.wiki/last-reweave.json`. `ingest-*` results and `last-run.json` are unchanged by it.
 - Other verbs (`lint`, `migrate`, `schedule`, `supervise`) and unlisted flags —
   promoted when a caller outside this repository uses one.

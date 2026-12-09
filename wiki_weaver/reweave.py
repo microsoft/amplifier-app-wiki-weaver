@@ -29,6 +29,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import unquote
 
 from . import checks as ck
 from . import ledger as lg
@@ -899,11 +900,15 @@ def _item_md(i: dict) -> str:
 
 def _result_notes(res: dict) -> list[str]:
     """What an applied item left for a person to look at: the months of its material a new
-    page cites nothing from, and matching lines its editor neither replaced nor kept."""
+    page cites nothing from, the topic hubs of it the page neither cites from nor links, and
+    matching lines its editor neither replaced nor kept."""
     out = []
     if res.get("months_not_cited"):
         months = ", ".join(f"{m} ({n} citations)" for m, n in res["months_not_cited"])
         out.append(f"- Months of the material the page cites nothing from: {months}\n")
+    if res.get("hubs_not_covered"):
+        hubs = ", ".join(f"{h} ({n} lines)" for h, n in res["hubs_not_covered"])
+        out.append(f"- Topic hubs of the material the page neither cites from nor links: {hubs}\n")
     if res.get("unaddressed"):
         shown = ", ".join(res.get("unaddressed_lines") or [])
         out.append(f"- Matching lines left with no decision ({res['unaddressed']}): {shown}\n")
@@ -959,7 +964,9 @@ class Material:
     """What gather found for a new page. ``text`` is material.txt: the matching lines in date
     order under one `# YYYY-MM` heading per month. ``months`` is {month: [lines kept, lines
     found]}, ``top`` the files most of a month's lines come from, ``cited`` the material's
-    citations counted by the month of their source (what the breadth check weighs)."""
+    citations counted by the month of their source (what the breadth check weighs). ``hubs``
+    is the lines kept by hub (`hub_of`), largest first, and ``hub_cites`` the citations on
+    each hub's lines (`quote_keys`): what the topic check weighs."""
 
     text: str
     lines: int
@@ -968,6 +975,8 @@ class Material:
     months: dict[str, list[int]] = field(default_factory=dict)
     top: dict[str, list[tuple[str, int]]] = field(default_factory=dict)
     cited: dict[str, int] = field(default_factory=dict)
+    hubs: dict[str, int] = field(default_factory=dict)
+    hub_cites: dict[str, set[tuple[int, str]]] = field(default_factory=dict)
 
 
 class SourceDates:
@@ -1016,6 +1025,43 @@ def fair_shares(sizes: dict[str, int], cap: int) -> dict[str, int]:
     return out
 
 
+VOLUME_RE = re.compile(
+    rf"^{HISTORY_DIR}/([a-z0-9][a-z0-9-]*)--\d{{4}}-\d{{2}}-\d{{2}}--\d{{4}}-\d{{2}}-\d{{2}}(?:-\d+)?\.md$"
+)
+
+
+def hub_of(rel: str) -> str | None:
+    """The hub a material line comes from, as its page's file name: a root page other than a
+    source summary is its own hub, and a history volume (`history/<slug>--<first>--<last>.md`)
+    belongs to the page it was rolled off. None for source summaries and raw sources."""
+    m = VOLUME_RE.match(rel)
+    if m:
+        return f"{m.group(1)}.md"
+    if "/" in rel or rel.startswith("source-"):
+        return None
+    return rel
+
+
+def quote_keys(text: str) -> set[tuple[int, str]]:
+    """Every citation in ``text`` as (source id, its words whitespace-normalized and folded)."""
+    return {
+        (int(c.group(1)), normalize_ws(c.group(2)).casefold()) for c in ck.CITE_RE.finditer(text)
+    }
+
+
+def tally_hubs(rows) -> tuple[dict[str, int], dict[str, set[tuple[int, str]]]]:
+    """Material rows ((file, row)) by hub: the lines each hub supplies, largest first, and the
+    citations on them."""
+    lines: Counter = Counter()
+    cites: dict[str, set[tuple[int, str]]] = {}
+    for rel, row in rows:
+        hub = hub_of(rel)
+        if hub:
+            lines[hub] += 1
+            cites.setdefault(hub, set()).update(quote_keys(row))
+    return dict(sorted(lines.items(), key=lambda kv: (-kv[1], kv[0]))), cites
+
+
 def gather_material(
     wiki: Path, rxs: list[re.Pattern], with_sources: bool, dates: SourceDates | None = None
 ) -> Material:
@@ -1048,6 +1094,7 @@ def gather_material(
     cut = sum(sizes.values()) > MATERIAL_MAX_CHARS
     shares = fair_shares(sizes, MATERIAL_MAX_CHARS) if cut else sizes
     out, months, top, seen, n = [], {}, {}, set(), 0
+    every_kept: list[tuple[str, str, int, str]] = []
     for month, rs in by_month.items():
         kept, size = [], 0
         for r in rs:
@@ -1064,7 +1111,11 @@ def gather_material(
         out += [r[3] for r in kept]
         seen.update(r[1] for r in kept)
         n += len(kept)
-    return Material("\n".join(out) + "\n", n, len(seen), cut, months, top, dict(cited))
+        every_kept += kept
+    hubs, hub_cites = tally_hubs((r[1], r[3]) for r in every_kept)
+    return Material(
+        "\n".join(out) + "\n", n, len(seen), cut, months, top, dict(cited), hubs, hub_cites
+    )
 
 
 def material_months_md(mat: Material) -> str:
@@ -1101,6 +1152,109 @@ def breadth_finding(name: str, gaps: list[tuple[str, int]], cited: dict[str, int
         "long-running work across the whole period (material.txt, by month), not only recent "
         "weeks; leave a month out only if nothing in it matters for this page"
     )
+
+
+HUB_SHARE = 0.10  # a hub supplying this share of a new page's material lines...
+HUB_MIN_LINES = 20  # ...and at least this many is cited from or linked on the page
+HUB_SHOWN = 15  # hubs item.md lists by name, largest first
+
+
+def hub_need(total: int) -> float:
+    """The lines a hub supplies, of ``total`` material lines, that make it one a new page must
+    cite from or link."""
+    return max(HUB_MIN_LINES, HUB_SHARE * total)
+
+
+def required_hubs(mat: Material) -> dict[str, dict]:
+    """The hubs a new page must cite from or link (HUB_SHARE of the material's lines, at least
+    HUB_MIN_LINES), as {hub: {"lines": n, "cites": [[id, words], ...]}}, the citations on its
+    lines as `quote_keys` gives them."""
+    need = hub_need(mat.lines)
+    return {
+        hub: {"lines": n, "cites": sorted([s, q] for s, q in mat.hub_cites.get(hub, ()))}
+        for hub, n in mat.hubs.items()
+        if n >= need
+    }
+
+
+def linked_pages(body: str) -> set[str]:
+    """The root pages ``body`` links, as file names: `[[slug]]`, `[[slug|label]]` and
+    markdown links."""
+    out = set()
+    for m in ck.WIKILINK_RE.finditer(body):
+        target = m.group(1).split("#", 1)[0].strip()
+        out.add(target if target.endswith(".md") else f"{target}.md")
+    for m in ck.MD_LINK_RE.finditer(body):
+        target = unquote(m.group(1).strip("<>").split("#", 1)[0]).removeprefix("./")
+        if target.endswith(".md") and "/" not in target:
+            out.add(target)
+    return out
+
+
+def hubs_not_covered(text: str, required: dict[str, dict]) -> list[tuple[str, int]]:
+    """The required hubs (`required_hubs`) a new page neither cites from nor links, as (hub,
+    lines), largest first. A page cites from a hub when one of its citations has the id of a
+    citation on the hub's lines and the same words, or words that one of the two contains (a
+    quote trimmed or lengthened from it)."""
+    body = split_frontmatter(text)[1]
+    on_page = quote_keys(body)
+    linked = linked_pages(body)
+    out = []
+    for hub, need in required.items():
+        if hub in linked:
+            continue
+        words: dict[int, list[str]] = {}
+        for sid, quote in need.get("cites") or []:
+            words.setdefault(int(sid), []).append(quote)
+        if any(q == w or q in w or w in q for sid, q in on_page for w in words.get(sid, ())):
+            continue
+        out.append((hub, int(need.get("lines") or 0)))
+    return sorted(out, key=lambda x: (-x[1], x[0]))
+
+
+def hub_finding(name: str, gaps: list[tuple[str, int]], total: int, wiki: Path) -> str:
+    hubs = ", ".join(f"{hub} ({n} lines)" for hub, n in gaps)
+    links = ", ".join(f"[[{hub[:-3]}]]" for hub, _ in gaps if (Path(wiki) / hub).is_file())
+    return (
+        f"{name}: the page neither cites from nor links {hubs}, though each supplies at least "
+        f"{HUB_SHARE:.0%} of the material's {total:,} lines: say what the subject does in each of "
+        "these topics, cited from those lines (material.txt)"
+        + (f", and link the hub ({links})" if links else "")
+        + "; leave one out only if nothing in it matters for this page"
+    )
+
+
+def material_hubs_md(mat: Material) -> str:
+    """item.md's table of the material by hub, largest first: the topics it comes from, with
+    the ones a new page must cite from or link marked."""
+    need = hub_need(mat.lines)
+
+    def row(name: str, n: int, mark: str = "") -> str:
+        return f"| {name} | {n} | {n / max(1, mat.lines):.0%} | {mark} |".replace("|  |", "| |")
+
+    rows = ["| hub (the page and its history volumes) | lines | share | |", "|---|---|---|---|"]
+    for hub, n in list(mat.hubs.items())[:HUB_SHOWN]:
+        rows.append(row(hub, n, "cite from it or link it" if n >= need else ""))
+    rest = list(mat.hubs.values())[HUB_SHOWN:]
+    if rest:
+        rows.append(row(f"{len(rest)} more hubs", sum(rest)))
+    rows.append(row("not a hub: source summaries, raw sources", mat.lines - sum(mat.hubs.values())))
+    return "\n".join(rows) + "\n"
+
+
+def coverage_warnings(item: dict, res: dict) -> list[str]:
+    """What a new page was kept with after its second attempt, for the run's result: the topic
+    hubs of its material it neither cites from nor links, and the months it cites nothing from."""
+    if item.get("kind") != "create":
+        return []
+    name, out = f"{item['slug']}.md", []
+    if res.get("hubs_not_covered"):
+        hubs = ", ".join(f"{h} ({n} lines)" for h, n in res["hubs_not_covered"])
+        out.append(f"{name}: neither cites from nor links the topic hub(s) {hubs}")
+    if res.get("months_not_cited"):
+        months = ", ".join(f"{m} ({n} citations)" for m, n in res["months_not_cited"])
+        out.append(f"{name}: cites no source from {months}")
+    return out
 
 
 def render_create_item(
@@ -1149,6 +1303,13 @@ def render_create_item(
         ),
         "\n- The material by month (the whole period the wiki holds on this subject):\n\n",
         material_months_md(mat),
+        (
+            "\n- The material by hub, largest first: the topics it comes from. A hub is a page "
+            "other than a source summary, with the history volumes rolled off it. A hub "
+            f"supplying at least {HUB_SHARE:.0%} of the lines (and {HUB_MIN_LINES}) is marked: "
+            "code sends back a page that neither cites from its lines nor links it.\n\n"
+        ),
+        material_hubs_md(mat),
         (
             "\n- .wiki/work/sid-map.tsv: source id -> _sources/ file name, for every id the wiki "
             "uses.\n"
@@ -1548,6 +1709,13 @@ def log_entry(plan: dict, item: dict, result: dict) -> str:
             + ", ".join(f"{m} ({n})" for m, n in gaps)
             + "."
             if gaps
+            else ""
+        )
+        hubs = result.get("hubs_not_covered") or []
+        thin += (
+            " Topic hubs supplying a large share of its material that it neither cites from nor "
+            "links: " + ", ".join(f"{h} ({n} lines)" for h, n in hubs) + "."
+            if hubs
             else ""
         )
         return (
