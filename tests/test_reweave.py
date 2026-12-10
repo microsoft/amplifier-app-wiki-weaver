@@ -14,13 +14,8 @@ from rwfix import (
     LENS_NEW,
     ORCHARD,
     Q_KETTLE,
-    Q_RIDE,
     Q_SOIL,
-    Q_SURVEY,
-    RIDE_LIVE,
-    RIDE_OLD,
     TEAM_NEW,
-    add_rollout_hub,
     add_soil_walk,
     make_wiki,
 )
@@ -383,97 +378,6 @@ def test_a_page_that_cites_nothing_from_a_heavy_month_is_named(wiki: Path):
         == []
     )
     assert rw.months_not_cited(narrow, {}, dates) == []
-
-
-def test_a_material_line_belongs_to_the_hub_it_is_on():
-    assert rw.hub_of("resolve.md") == "resolve.md"
-    assert rw.hub_of("history/resolve--2026-05-08--2026-05-18.md") == "resolve.md"
-    assert rw.hub_of("history/team-pulse--2026-05-08--2026-05-18-2.md") == "team-pulse.md"
-    assert rw.hub_of("source-2031-03-02-orchard-sync.md") is None  # a source summary
-    assert rw.hub_of("_sources/2031-03-02 Orchard Sync.md") is None  # a raw source
-    assert rw.hub_of("history/notes.md") is None  # not a volume's name
-
-
-def test_material_is_tallied_by_hub_with_the_citations_on_each(wiki: Path):
-    add_rollout_hub(wiki)
-    mat = _pia(wiki)
-    assert mat.lines == 25 and mat.hubs == {"rollout.md": RIDE_LIVE + RIDE_OLD, "wren-talbot.md": 1}
-    assert mat.hub_cites["rollout.md"] == {(1, "rollout ships on friday the seventh")}
-    table = rw.material_hubs_md(mat)
-    assert "| rollout.md | 22 | 88% | cite from it or link it |" in table
-    assert "| wren-talbot.md | 1 | 4% | |" in table
-    assert "| not a hub: source summaries, raw sources | 2 | 8% | |" in table
-    item = {
-        "id": "c1",
-        "slug": "pia-lund",
-        "title": "Pia Lund",
-        "fm_type": "person",
-        "type_key": "person",
-        "because": TEAM_NEW,
-        "trigger": "lens.md",
-        "patterns": ["Lund"],
-    }
-    plan = {"triggers": [], "items": []}
-    md = rw.render_create_item(wiki, plan, item, rw.Ctx.load(wiki), mat, {})
-    assert "The material by hub, largest first" in md and table in md
-
-
-def test_a_page_that_neither_cites_from_nor_links_a_large_hub_is_named(wiki: Path, monkeypatch):
-    """Parity build 2: samuel-lee.md left out his Team Pulse to Resolve role, though 137 lines
-    of his material were on resolve.md and its history volumes. A hub supplying a large share of
-    a new page's material is cited from on the page, or linked from it."""
-    add_rollout_hub(wiki)
-    mat = _pia(wiki)
-    need = rw.required_hubs(mat)
-    assert list(need) == ["rollout.md"]  # wren-talbot.md supplies 1 line: under HUB_MIN_LINES
-    narrow = f"# Pia Lund\n\nPia moved the review {Q_KETTLE} and {Q_SURVEY}. See [[wren-talbot]].\n"
-    assert rw.hubs_not_covered(narrow, need) == [("rollout.md", 22)]
-    finding = rw.hub_finding("pia-lund.md", [("rollout.md", 22)], mat.lines, wiki)
-    assert finding.startswith(
-        "pia-lund.md: the page neither cites from nor links rollout.md (22 lines)"
-    )
-    assert "10% of the material's 25 lines" in finding and "link the hub ([[rollout]])" in finding
-    covered = [
-        f"She checks the rows {Q_RIDE}.",  # a citation on the hub's lines
-        'She checks the rows [s1: "sensor rollout ships on Friday the seventh"].',  # longer
-        'She checks the rows [s1: "rollout ships on Friday the"].',  # trimmed
-        "See [[rollout]].",
-        "See [[rollout|the rollout]].",
-        "See [the rollout](rollout.md).",
-    ]
-    for extra in covered:
-        assert rw.hubs_not_covered(narrow + extra + "\n", need) == [], extra
-    other = 'Ivo owns it [s1: "I will own the gateway firmware"].'  # s1, other words
-    assert rw.hubs_not_covered(narrow + other, need) == [("rollout.md", 22)]
-    monkeypatch.setattr(rw, "HUB_MIN_LINES", 1)
-    monkeypatch.setattr(rw, "HUB_SHARE", 0.04)
-    alone = f"# Pia Lund\n\nPia moved the review {Q_KETTLE}.\n"
-    assert rw.hubs_not_covered(alone, rw.required_hubs(mat)) == [
-        ("rollout.md", 22),
-        ("wren-talbot.md", 1),
-    ]
-    monkeypatch.setattr(rw, "HUB_MIN_LINES", 23)  # rollout.md supplies 22
-    assert rw.required_hubs(mat) == {}
-
-
-def test_a_page_kept_with_a_gap_says_so_in_the_log_the_plan_and_the_result():
-    res = {"hubs_not_covered": [["rollout.md", 22]], "months_not_cited": [["2031-02", 5]]}
-    item = {
-        "id": "c1",
-        "kind": "create",
-        "slug": "pia-lund",
-        "because": TEAM_NEW,
-        "trigger": "lens.md",
-    }
-    assert rw.coverage_warnings(item, res) == [
-        "pia-lund.md: neither cites from nor links the topic hub(s) rollout.md (22 lines)",
-        "pia-lund.md: cites no source from 2031-02 (5 citations)",
-    ]
-    assert rw.coverage_warnings({**item, "kind": "edit"}, res) == []
-    entry = rw.log_entry({"triggers": []}, item, res)
-    assert "nor links: rollout.md (22 lines)." in entry and "nothing from: 2031-02 (5)." in entry
-    notes = "".join(rw._result_notes(res))
-    assert "- Topic hubs of the material the page neither cites from nor links: rollout.md" in notes
 
 
 def test_an_edit_that_adds_a_citation_adds_its_source(wiki: Path):

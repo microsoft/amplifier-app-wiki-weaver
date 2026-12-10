@@ -14,8 +14,6 @@ the corpus and writes what its box node writes; WW_FAKE_MODE (comma-separated) c
     keep-kettle      the editor keeps the kettle page's matching line instead of editing it
     wide-on-retry    sent back for months it does not cite, the builder adds the February
                      soil walk (tests/rwfix.py add_soil_walk)
-    hub-on-retry     sent back for a topic hub it neither cites from nor links, the builder
-                     adds a line cited from it (tests/rwfix.py add_rollout_hub)
 """
 
 from __future__ import annotations
@@ -115,12 +113,6 @@ def build(c: Path) -> bool:
         if "wide-on-retry" in mode and "cites no source from" in findings
         else ""
     )
-    rollout = (
-        "- **2031-03-02 (Orchard Sync):** she checks the pear rows before the rollout "
-        '[s1: "rollout ships on Friday the seventh"].\n\n'
-        if "hub-on-retry" in mode and "neither cites from nor links" in findings
-        else ""
-    )
     page = (
         "---\ntitle: Pia\ntype: person\nsources: []\nlast_updated: 2031-01-01\n---\n\n"
         "# Pia Lund\n\n## Current state (as of 2031-12-31)\n\n"
@@ -129,7 +121,6 @@ def build(c: Path) -> bool:
         + "## Current work\n\n"
         f"- **2031-03-04 (Kettle Planning):** she moved the kettle review {q}. See [[wren-talbot]].\n\n"
         + soil
-        + rollout
         + "## Commitments\n\n"
         '- **2031-03-02 (Orchard Sync):** the soil survey [s1: "I will draft the pear row soil survey"].\n'
     )

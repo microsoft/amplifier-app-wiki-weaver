@@ -13,17 +13,7 @@ from pathlib import Path
 
 import fake_models
 import pytest
-from rwfix import (
-    LENS,
-    LENS_NEW,
-    add_rollout_hub,
-    add_soil_walk,
-    fake_engine,
-    git,
-    make_wiki,
-    snapshot,
-    ww,
-)
+from rwfix import LENS, LENS_NEW, add_soil_walk, fake_engine, git, make_wiki, snapshot, ww
 
 from wiki_weaver import checks as ck
 from wiki_weaver import reweave as rw
@@ -323,38 +313,6 @@ def test_a_page_sent_back_for_a_month_can_cover_it(w: Path):
     assert "I look after the soil records" in page
     assert "2031-02-20 Soil Walk.md" in ck.split_frontmatter(page)[0]["sources"]
     assert "cites nothing from" not in (w / "log.md").read_text()
-
-
-def test_a_new_page_that_leaves_out_a_large_topic_hub_goes_back_once_then_is_kept(w: Path):
-    """The page cites Pia's survey and the kettle review; 22 of her 25 material lines are on
-    rollout.md and its history volume, which it neither cites from nor links."""
-    add_rollout_hub(w)
-    baseline_then_new_lens(w)
-    code, data = run(w)
-    assert code == 0 and data["verdict"] == "converged" and data["baseline_advanced"] is True
-    assert data["model_calls_by_node"]["build"] == 2  # sent back once, then kept and reported
-    assert (w / "pia-lund.md").exists()
-    warning = "pia-lund.md: neither cites from nor links the topic hub(s) rollout.md (22 lines)"
-    assert data["warnings"] == [f"c1: {warning}"]
-    run_dir = w / ".wiki" / "runs" / data["run_id"]
-    (row,) = [r for r in map(json.loads, (run_dir / "changes.jsonl").open()) if r["source"] == "c1"]
-    assert row["hubs_not_covered"] == [["rollout.md", 22]] and row["warnings"] == [warning]
-    assert "nor links: rollout.md (22 lines)." in (w / "log.md").read_text()
-    assert (
-        "Topic hubs of the material the page neither cites from nor links: rollout.md (22 lines)"
-        in (w / rw.PLAN_MD_REL).read_text()
-    )
-    assert run(w)[0] == 3  # a reported gap is not a failure: nothing left to do
-
-
-def test_a_page_sent_back_for_a_topic_hub_can_cover_it(w: Path):
-    add_rollout_hub(w)
-    baseline_then_new_lens(w)
-    code, data = run(w, mode="hub-on-retry")
-    assert code == 0 and data["verdict"] == "converged" and data["warnings"] == []
-    assert data["model_calls_by_node"]["build"] == 2
-    assert "rollout ships on Friday the seventh" in (w / "pia-lund.md").read_text()
-    assert "neither cites from nor links" not in (w / "log.md").read_text()
 
 
 def test_an_editor_that_edits_pages_itself_is_reverted_and_held(w: Path):

@@ -47,13 +47,10 @@ from .reweave import (
     check_items,
     compile_patterns,
     coverage,
-    coverage_warnings,
     current_corrections,
     detect_all,
     edit_hits,
     gather_material,
-    hub_finding,
-    hubs_not_covered,
     index_entry,
     insert_index_line,
     jread,
@@ -74,7 +71,6 @@ from .reweave import (
     render_edit_item,
     render_plan_input,
     render_plan_md,
-    required_hubs,
     save_plan,
     sha256_text,
     skipped_line,
@@ -332,14 +328,8 @@ def step_item_next(run_dir: str) -> str:
             "".join(f"s{k}\t{v}\n" for k, v in sorted(lg.known_sources(W).items()))
         )
         (work / "item.md").write_text(render_create_item(W, plan, item, ctx, mat, opts))
-        # the breadth and topic checks weigh the page against these
-        cur.update(
-            paths=paths,
-            model_calls=1,
-            material_cited=mat.cited,
-            material_lines=mat.lines,
-            material_hubs=required_hubs(mat),
-        )
+        # the breadth check weighs the page's citations against these
+        cur.update(paths=paths, model_calls=1, material_cited=mat.cited)
         _save_cur(cur)
         span = [m for m in mat.months if m != UNDATED]
         print(
@@ -379,10 +369,9 @@ def step_check(run_dir: str) -> str:
     """Apply the model's output and verify the item: `pass`, or the findings and `rebuild` /
     `reedit` for one more attempt, or `hold` after the second. A failed attempt's writes go
     back to HEAD before anything else happens. Some findings go back once and after that are
-    only reported (log.md, plan.md, the run's result): a replacement the guards skip, a
-    matching line the editor neither replaced nor kept, and a new page that cites nothing from
-    months holding a large share of its material, or that neither cites from nor links a
-    topic hub supplying a large share of it."""
+    only reported (log.md, plan.md): a replacement the guards skip, a matching line the
+    editor neither replaced nor kept, and a new page that cites nothing from months holding a
+    large share of its material."""
     cur = _cur()
     plan = load_plan(W)
     item = _find(plan, cur["id"])
@@ -415,11 +404,6 @@ def step_check(run_dir: str) -> str:
             if gaps:
                 result["months_not_cited"] = gaps
                 soft.append(breadth_finding(written[0], gaps, weights))
-            uncovered = hubs_not_covered(text, cur.get("material_hubs") or {})
-            if uncovered:
-                result["hubs_not_covered"] = uncovered
-                lines = cur.get("material_lines") or 0
-                soft.append(hub_finding(written[0], uncovered, lines, W))
     else:
         entries, problem = read_edits(W)
         if problem:
@@ -545,7 +529,6 @@ def step_commit(run_dir: str) -> str:
         + (f", {res['unaddressed']} left with no decision" if res.get("unaddressed") else "")
         + (f"; history note {note}" if note else "")
     )
-    warnings = coverage_warnings(item, res)
     item.update(status=APPLIED, attempts=item.get("attempts", 0) + cur["attempts"], run_id=run.name)
     item["result"] = {**{k: v for k, v in res.items() if k != "rejected_edits"}, "summary": summary}
     if res.get("rejected_edits"):
@@ -571,16 +554,12 @@ def step_commit(run_dir: str) -> str:
             "lines_kept": res.get("kept"),
             "lines_undecided": res.get("unaddressed"),
             "months_not_cited": res.get("months_not_cited"),
-            "hubs_not_covered": res.get("hubs_not_covered"),
-            "warnings": warnings,
             "history_note": note,
             "wall_seconds": round(time.time() - cur.get("t0", time.time()), 1),
         },
     )
     st.clear_work()
     print(f"reweave: {item['id']}: {summary}", file=sys.stderr)
-    for w in warnings:
-        print(f"reweave: {item['id']}: warning: {w}", file=sys.stderr)
     return "next"
 
 

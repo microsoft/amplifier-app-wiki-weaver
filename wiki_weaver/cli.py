@@ -605,8 +605,6 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
                     }
                 ),
                 "history_notes": [r["history_note"] for r in rows if r.get("history_note")],
-                # pages kept with a coverage finding still open after their second attempt
-                "warnings": [f"{r['source']}: {w}" for r in rows for w in r.get("warnings") or []],
                 "baseline_advanced": bool(rec.get("baseline_advanced")),
                 "lint": {k: rec[k] for k in ("lint_before", "lint_after", "lint_new") if k in rec},
                 "model_calls": sum(per_node.values()),

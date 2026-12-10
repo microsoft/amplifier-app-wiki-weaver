@@ -209,37 +209,6 @@ def add_soil_walk(w: Path) -> None:
     git(w, "commit", "-qm", "an older source")
 
 
-Q_RIDE = '[s1: "rollout ships on Friday the seventh"]'
-RIDE_LIVE, RIDE_OLD = 12, 10  # Pia Lund's lines on rollout.md and on its history volume
-
-
-def add_rollout_hub(w: Path) -> None:
-    """A topic hub, rollout.md, and a history volume rolled off it, with 22 lines on Pia Lund
-    that all cite s1's rollout words (Q_RIDE): the largest hub of her material by far, which a
-    page citing only her soil survey and the kettle review neither cites from nor links."""
-    live = "".join(
-        f"- **2031-03-02:** Pia Lund checks pear row {n} before the rollout {Q_RIDE}.\n"
-        for n in range(1, RIDE_LIVE + 1)
-    )
-    body = (
-        "# Rollout\n\n## Current state (as of 2031-03-02)\n\n"
-        f"The sensors go out on Friday {Q_RIDE}.\n\n## Work\n\n{live}\n## History\n\n"
-        "- [2031-03-01 to 2031-03-01 \u00b7 10 entries](history/rollout--2031-03-01--2031-03-01.md)\n"
-    )
-    (w / "rollout.md").write_text(_page("Rollout", "topic", [ORCHARD], body))
-    old = "".join(
-        f"- **2031-03-01:** Pia Lund walked apple row {n} for the rollout {Q_RIDE}.\n"
-        for n in range(1, RIDE_OLD + 1)
-    )
-    (w / "history" / "rollout--2031-03-01--2031-03-01.md").write_text(
-        "---\ntitle: Rollout \u2014 history, 2031-03-01 to 2031-03-01\ntype: history\n"
-        f"history_of: rollout.md\nsources:\n- {ORCHARD}\nlast_updated: 2031-03-01\n---\n\n"
-        f"History of [[rollout]]: entries dated 2031-03-01 to 2031-03-01.\n\n## Work\n\n{old}"
-    )
-    git(w, "add", "-A")
-    git(w, "commit", "-qm", "a topic hub")
-
-
 def snapshot(w: Path, sub: str = "") -> dict[str, str]:
     """sha256 of every file under ``w``/``sub`` (git and run output aside)."""
     base = w / sub if sub else w
