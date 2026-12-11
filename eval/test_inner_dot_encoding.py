@@ -1,4 +1,4 @@
-"""Inner DOT values survive the selected engine parser and an inert shell run."""
+"""Inner DOT encoding checks, including known selected-engine limitations."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 import shlex
 import subprocess
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -212,3 +213,149 @@ async def test_selected_engine_tool_handler_preserves_literal_data(inputs, tmp_p
     )
     assert outcome.status == StageStatus.SUCCESS, outcome.failure_reason
     assert json.loads(context.get("tool.output")) == [str(wiki)]
+
+
+@pytest.mark.parametrize("quote", ["", "'", '"'])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ordinary",
+        "with spaces",
+        "quotes ' \" \\q $dollar\n雪",
+        r"literal\n\t $dollar $$ ${dollar}",
+    ],
+)
+async def test_custom_prequoted_scalar_compatibility(inputs, tmp_path, quote, name):
+    from amplifier_module_loop_pipeline.context import PipelineContext
+    from amplifier_module_loop_pipeline.handlers.tool import ToolHandler
+    from amplifier_module_loop_pipeline.outcome import StageStatus
+
+    source, wiki, _ = inputs(name)
+    manifest = touched_manifest_path(wiki)
+    manifest.parent.mkdir(exist_ok=True)
+    manifest.write_text("synthetic-page.md\n", encoding="utf-8")
+    # The double-quoted variant becomes tool_command="test -s \"$...\""
+    # in DOT, exactly as a custom template author would write it.
+    command = f"test -s {quote}$touched_manifest{quote} && cat {quote}$touched_manifest{quote}"
+    override = wiki / ".wiki" / "policy" / "inner.dot"
+    override.write_text(
+        "digraph custom {\n"
+        "start [shape=Mdiamond]\n"
+        f'read_manifest [shape=parallelogram, tool_command="{er._dot_escape_prompt(command)}"]\n'
+        "done [shape=Msquare]\n"
+        "start -> read_manifest -> done\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    graph = parse_dot(er.build_dot(source, wiki, load_policy(wiki)))
+    validate_or_raise(graph)
+    if name == "ordinary":
+        assert graph.nodes["read_manifest"].attrs["tool_command"] == command.replace(
+            "$touched_manifest", str(manifest)
+        )
+    context = PipelineContext()
+    context.set("dollar", "not-the-filename")
+    outcome = await ToolHandler().execute(
+        graph.nodes["read_manifest"], context, graph, str(tmp_path / "logs")
+    )
+    assert outcome.status == StageStatus.SUCCESS, outcome.failure_reason
+    assert context.get("tool.output") == "synthetic-page.md\n"
+
+
+@pytest.mark.parametrize("custom_validator", [False, True])
+@pytest.mark.parametrize("source_id", ["", 7])
+def test_ordinary_dot_all_parsed_values_match_base(
+    tmp_path, monkeypatch, custom_validator, source_id
+):
+    """Reproduce base 7db4302's builder; compare ALL parsed fields, not DOT comments."""
+    monkeypatch.setattr(er, "resolve_model", lambda provider, spec: "test-model")
+    wiki = tmp_path / "ordinary" / "wiki"
+    wiki.mkdir(parents=True)
+    if custom_validator:
+        policy_dir = wiki / ".wiki" / "policy"
+        policy_dir.mkdir(parents=True)
+        (policy_dir / "validator.yaml").write_text("", encoding="utf-8")
+    policy = load_policy(wiki)
+    source = tmp_path / "ordinary" / "source.md"
+    report = wiki / ".ai" / "validation.md"
+    validate_cmd = f"{sys.executable} {er.VALIDATE_PY} {wiki} --out {report}"
+    if policy.validator_config_path is not None:
+        validate_cmd += f" --config {policy.validator_config_path}"
+    values = {
+        "$source_path": str(source),
+        "$wiki_dir": str(wiki),
+        "$validation_report": str(report),
+        "$schema_path": str(policy.schema_path),
+        "$convergence_rubric": str(policy.convergence_rubric_path),
+        "$rubric_path": str(er.RUBRIC_PATH),
+        "$normalize_cmd": f"{sys.executable} {er.NORMALIZE_PY} {wiki}",
+        "$footnotes_cmd": f"{sys.executable} {er.FOOTNOTES_PY} {wiki}",
+        "$normalize_unicode_cmd": f"{sys.executable} {er.NORMALIZE_UNICODE_PY} {wiki}",
+        "$validate_cmd": validate_cmd,
+        "$touched_manifest": str(touched_manifest_path(wiki)),
+        "$max_cycles": str(policy.max_cycles),
+        "$source_id": str(source_id),
+    }
+    legacy_dot = policy.inner_dot_path.read_text(encoding="utf-8")
+    for token, value in values.items():
+        legacy_dot = legacy_dot.replace(token, value)
+    legacy_dot = er._substitute_models(legacy_dot, policy)
+    old = parse_dot(legacy_dot)
+    current = parse_dot(er.build_dot(source, wiki, policy, source_id=source_id))
+    validate_or_raise(current)
+    # Graph equality includes every node's complete prompt/attrs, every edge,
+    # defaults, and graph attrs. Only original DOT source (including comments)
+    # is deliberately different.
+    current_fields = asdict(current)
+    old_fields = asdict(old)
+    current_fields.pop("dot_source")
+    old_fields.pop("dot_source")
+    assert current_fields == old_fields
+
+
+@pytest.mark.parametrize("quote", ["", "'", '"'])
+def test_custom_quoted_word_concatenation(inputs, quote):
+    source, wiki, _ = inputs("word ' \" \\q $dollar\n雪")
+    word = f"{quote}prefix:$source_path:suffix{quote}"
+    command = f"$normalize_cmd {word} {quote}$source_id{quote}"
+    override = wiki / ".wiki" / "policy" / "inner.dot"
+    override.write_text(
+        "digraph custom {\n"
+        "start [shape=Mdiamond]\n"
+        f'record [shape=parallelogram, tool_command="{er._dot_escape_prompt(command)}"]\n'
+        "done [shape=Msquare]\n"
+        "start -> record -> done\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    graph = parse_dot(er.build_dot(source, wiki, load_policy(wiki), source_id=""))
+    assert json.loads(_run(graph.nodes["record"].attrs["tool_command"])) == [
+        str(wiki),
+        f"prefix:{source}:suffix",
+        "",
+    ]
+
+
+def test_escaped_custom_token_fails_loud(inputs):
+    source, wiki, _ = inputs("escaped")
+    override = wiki / ".wiki" / "policy" / "inner.dot"
+    command = r"cat \$touched_manifest"
+    override.write_text(
+        f'digraph custom {{ n [tool_command="{er._dot_escape_prompt(command)}"] }}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Backslash-escaped inner template token"):
+        er.build_dot(source, wiki, load_policy(wiki))
+
+
+def test_custom_command_without_build_tokens_is_unchanged(inputs):
+    source, wiki, _ = inputs("static")
+    command = r'''printf '\\n\\t' "\"quoted\"" "$runtime"'''
+    template = (
+        f'digraph custom {{ n [tool_command="{er._dot_escape_prompt(command)}"] }}'
+    )
+    override = wiki / ".wiki" / "policy" / "inner.dot"
+    override.write_text(template, encoding="utf-8")
+    dot = er.build_dot(source, wiki, load_policy(wiki))
+    assert dot == template
+    assert parse_dot(dot).nodes == parse_dot(template).nodes

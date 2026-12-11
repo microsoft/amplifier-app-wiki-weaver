@@ -369,23 +369,73 @@ def _quote_inner_arg(value: str) -> str:
     return "".join(shlex.quote(part) for part in parts if part) or "''"
 
 
+def _substitute_inner_command(
+    command: str, values: dict[str, str], commands: dict[str, str]
+) -> str:
+    """Preserve bare/single-/double-quoted scalar tokens in ordinary shell words.
+
+    This tracks shell word quotes, not nested interpreters, heredocs, or the
+    full shell grammar. Custom scripts that interpret substituted data as code
+    still need their own argument boundary; this is not a shell sandbox.
+    """
+    variable = re.compile(r"\$[A-Za-z_][A-Za-z_0-9]*")
+    all_values = values | commands
+    if not any(token[0] in all_values for token in variable.finditer(command)):
+        return command  # No build-time tokens: preserve custom command bytes.
+    # Decode only DOT's template escapes, in ONE pass, before tracking shell
+    # quotes. The complete command is DOT-encoded once after substitution.
+    escapes = {"\\": "\\", '"': '"', "n": "\n", "t": "\t"}
+    command = re.sub(r'\\([\\"nt])', lambda m: escapes[m[1]], command)
+    quote = ""
+    result: list[str] = []
+    pos = 0
+    while pos < len(command):
+        char = command[pos]
+        token = variable.match(command, pos)
+        if token and (token[0] in values or token[0] in commands):
+            if token[0] in commands and not quote:
+                fragment = commands[token[0]]
+            else:
+                value = all_values[token[0]]
+                fragment = _quote_inner_arg(value)
+                if quote and fragment != value:
+                    # Close/reopen the surrounding quote, preserving adjacent
+                    # prefix/suffix text as part of the SAME shell argument.
+                    fragment = quote + fragment + quote
+            result.append(fragment)
+            pos = token.end()
+            continue
+        if char == "\\" and quote != "'":
+            escaped_token = variable.match(command, pos + 1)
+            if escaped_token and escaped_token[0] in all_values:
+                raise ValueError(
+                    "Backslash-escaped inner template token in tool_command"
+                )
+            result.append(command[pos : pos + 2])
+            pos += 2
+            continue
+        if char in ("'", '"'):
+            if not quote:
+                quote = char
+            elif quote == char:
+                quote = ""
+        result.append(char)
+        pos += 1
+    return _dot_escape_prompt("".join(result))
+
+
 def _substitute_inner_dot(
     dot: str, values: dict[str, str], commands: dict[str, str]
 ) -> str:
     """Fill inner templates without confusing DOT strings and shell arguments.
 
-    Scalar tokens in tool_command are complete, unquoted shell arguments;
-    command tokens are already shell-quoted fragments. Other attributes
-    (especially prompts) get the original scalar text, not shell quoting.
-    Project inner.dot overrides follow the same contract as synthesize.dot.
+    Custom inner.dot files historically allowed author-quoted scalar tokens.
+    Keep those quotes meaningful instead of nesting shlex.quote inside them.
+    Other attributes (especially prompts) get scalar text, not shell quoting.
     """
     prompt_values = {
         key: _dot_escape_prompt(value) for key, value in (values | commands).items()
     }
-    command_values = {
-        key: _dot_escape_prompt(_quote_inner_arg(value))
-        for key, value in values.items()
-    } | {key: _dot_escape_prompt(value) for key, value in commands.items()}
     variable = re.compile(r"\$[A-Za-z_][A-Za-z_0-9]*")
     # Consume comments and whole quoted attributes before looking for bare
     # tokens. A prompt can itself contain 'tool_command=\"...\"'; that is data,
@@ -400,15 +450,17 @@ def _substitute_inner_dot(
     def replace(part: re.Match[str]) -> str:
         if part.group("comment") is not None:
             return part.group()
-        replacements = (
-            command_values
-            if part.group("attribute") == "tool_command"
-            else prompt_values
-        )
+        if part.group("attribute") == "tool_command":
+            opener = part.group().index('"') + 1
+            return (
+                part.group()[:opener]
+                + _substitute_inner_command(part.group()[opener:-1], values, commands)
+                + '"'
+            )
         # One pass over ORIGINAL tokens only: a literal $wiki_dir in a source
         # filename must not become a second substitution or a regex backref.
         return variable.sub(
-            lambda token: replacements.get(token.group(), token.group()), part.group()
+            lambda token: prompt_values.get(token.group(), token.group()), part.group()
         )
 
     return parts.sub(replace, dot)
