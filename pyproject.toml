@@ -64,6 +64,7 @@ dependencies = [
     "amplifier-dot-runner @ git+https://github.com/microsoft/amplifier-bundle-dot-runner@main",
     "tinycss2>=1.0",
     "markdown>=3.0",
+    "nh3>=0.3.8",
 ]
 
 [tool.uv.sources]

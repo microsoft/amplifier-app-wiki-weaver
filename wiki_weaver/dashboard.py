@@ -15,6 +15,11 @@ injected through the enrichment slot (repo-weaver's concern, not ours).
 Reads the indexes written by index.build_indexes().  If indexes are absent or
 stale the dashboard still builds; a staleness banner is embedded in the HTML.
 
+Page HTML:
+    Final rendered Markdown (including resolved wikilinks) is sanitized by nh3
+    before embedding. Only reading-view markup/attributes and safe link schemes
+    survive; scripts, events, inline styles and active embeds do not.
+
 CSS escaping (spec §4):
     Consumer-supplied ``enrichment_css`` is parsed by tinycss2, filtered
     (no @import / @charset / off-origin url()), re-serialized (canonical
@@ -46,14 +51,68 @@ from typing import Any
 # ── Hard runtime deps (declared in pyproject; fail LOUD if absent) ────────────
 #
 # tinycss2 powers the enrichment-CSS SANITIZER (a security boundary) and
-# markdown renders page bodies.  Both are declared dependencies, so they are
-# imported at top level — never guarded behind a try/except that would silently
+# markdown renders page bodies; nh3 sanitizes their final HTML. All are declared
+# dependencies, imported at top level — never guarded by a try/except that would
 # disable the sanitizer.  A missing dep is an install error and must surface as
 # an ImportError at import time, not a quiet "feature off" at runtime.
 import markdown as _md_lib
+import nh3 as _nh3
 import tinycss2 as _tinycss2
 
 _MD_EXT = ["tables", "fenced_code", "sane_lists"]
+
+# Explicit reading-view policy, independent of upstream default allowlists.
+# No ids/names (DOM clobbering), style attributes, forms, SVG/MathML, or embeds.
+_BODY_TAGS = {
+    "a",
+    "abbr",
+    "b",
+    "blockquote",
+    "br",
+    "caption",
+    "code",
+    "dd",
+    "del",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hr",
+    "i",
+    "img",
+    "li",
+    "ol",
+    "p",
+    "pre",
+    "s",
+    "span",
+    "strong",
+    "sub",
+    "sup",
+    "table",
+    "tbody",
+    "td",
+    "th",
+    "thead",
+    "tfoot",
+    "tr",
+    "ul",
+}
+_BODY_ATTRIBUTES = {
+    "a": {"href", "title", "data-p"},
+    "abbr": {"title"},
+    "code": {"class"},  # fenced-code language hints
+    "img": {"src", "alt", "title", "width", "height"},
+    "ol": {"start"},
+    "td": {"colspan", "rowspan"},
+    "th": {"colspan", "rowspan", "scope"},
+}
 
 # ── Index layer (increment 1 — consumed here) ─────────────────────────────────
 
@@ -404,6 +463,28 @@ _WIKILINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[#|]([^\]]*))?\]\]")
 def _render_markdown(text: str) -> str:
     """Render markdown to HTML via the (hard-dependency) ``markdown`` package."""
     return _md_lib.markdown(text, extensions=_MD_EXT)
+
+
+def _sanitize_body_html(html: str) -> str:
+    """Sanitize the FINAL HTML fragment, not Markdown source or the app shell."""
+    return _nh3.clean(
+        html,
+        tags=_BODY_TAGS,
+        attributes=_BODY_ATTRIBUTES,
+        allowed_classes={"a": {"wl"}},
+        clean_content_tags={
+            "script",
+            "style",
+            "svg",
+            "math",
+            "iframe",
+            "object",
+            "embed",
+            "template",
+        },
+        url_schemes={"http", "https", "mailto"},
+        link_rel="noopener noreferrer",
+    )
 
 
 def _resolve_wikilinks(body: str, slug_to_idx: dict[str, int]) -> str:
@@ -1101,6 +1182,7 @@ def _generate_html(  # noqa: PLR0913
         link_count = len(_WL_COUNT_RE.findall(p["body_raw"]))
         total_links += link_count
         body_html = _render_markdown(_resolve_wikilinks(p["body_raw"], slug_to_idx))
+        body_html = _sanitize_body_html(body_html)
         body_text = _strip_html(body_html).lower()
         # _group_vals is always a list (set in build_dashboard)
         grp_vals: list[str] = p.get("_group_vals", [p["type"] or ""])
@@ -1131,21 +1213,29 @@ def _generate_html(  # noqa: PLR0913
         "links": total_links,
     }
 
-    html = _DASH_HTML
-    html = html.replace("__TITLE__", _html_mod.escape(title))
-    html = html.replace("__THEME_CSS__", theme_css)
-    html = html.replace("__CUSTOM_CSS_BLOCK__", custom_css_block)
-    html = html.replace("__PAGES_JSON__", _safe_json(rendered))
-    html = html.replace("__BACKLINKS_JSON__", _safe_json(backlinks))
-    html = html.replace("__TAG_IDX_JSON__", _safe_json(tag_idx))
-    html = html.replace("__STATS_JSON__", _safe_json(stats))
-    html = html.replace("__GROUP_BY_JSON__", _safe_json(group_by))
-    html = html.replace("__STALE_JSON__", _safe_json(stale))
-    html = html.replace("__ENRICHMENT_DATA_STYLE__", enrichment_data_style)
-    html = html.replace("__ENRICHMENT_STYLE__", enrichment_style)
-    html = html.replace("__BADGE_PALETTE_JSON__", _safe_json(BADGE_PALETTE))
-    html = html.replace("__GROUP_LINK_TEMPLATE_JSON__", _safe_json(group_link_template))
-    return html
+    # Only expand ORIGINAL dashboard placeholders. A marker in already-sanitized
+    # page text must not reintroduce style/markup after the sanitizer, or break
+    # the embedded JSON. Inserted data is never a second template.
+    substitutions = {
+        "__TITLE__": _html_mod.escape(title),
+        "__THEME_CSS__": theme_css,
+        "__CUSTOM_CSS_BLOCK__": custom_css_block,
+        "__PAGES_JSON__": _safe_json(rendered),
+        "__BACKLINKS_JSON__": _safe_json(backlinks),
+        "__TAG_IDX_JSON__": _safe_json(tag_idx),
+        "__STATS_JSON__": _safe_json(stats),
+        "__GROUP_BY_JSON__": _safe_json(group_by),
+        "__STALE_JSON__": _safe_json(stale),
+        "__ENRICHMENT_DATA_STYLE__": enrichment_data_style,
+        "__ENRICHMENT_STYLE__": enrichment_style,
+        "__BADGE_PALETTE_JSON__": _safe_json(BADGE_PALETTE),
+        "__GROUP_LINK_TEMPLATE_JSON__": _safe_json(group_link_template),
+    }
+    return re.sub(
+        "|".join(map(re.escape, substitutions)),
+        lambda match: substitutions[match[0]],
+        _DASH_HTML,
+    )
 
 
 # ── Public API ────────────────────────────────────────────────────────────────
@@ -1190,7 +1280,8 @@ def build_dashboard(
         tinycss2 parse→filter→reserialize before inlining).  Domain-opaque.
     enrichment_data
         Optional ``{key: value}`` dict emitted as ``--key: value`` CSS custom
-        properties in a scoped ``<style>`` block.
+        properties in a scoped ``<style>`` block. Raw ``<`` is CSS-escaped to
+        prevent HTML tag breakout; this is not CSS declaration validation.
     """
     corpus = Path(corpus_dir).expanduser().resolve()
     out = Path(out_path).expanduser().resolve()
@@ -1252,7 +1343,9 @@ def build_dashboard(
             var_pairs.append(f"  {var_name}: {v};")
         enrichment_data_style = (
             '<style id="wiki-enrich-data">\n:root {\n'
-            + "\n".join(var_pairs)
+            # Same HTML raw-text boundary as enrichment_css: no user key/value
+            # may close the style element. CSS syntax policy is separate.
+            + "\n".join(var_pairs).replace("<", r"\3c ")
             + "\n}\n</style>"
         )
 
