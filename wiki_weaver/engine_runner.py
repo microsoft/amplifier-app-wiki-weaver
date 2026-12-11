@@ -357,6 +357,63 @@ def _substitute_models(dot_text: str, policy: WikiPolicy) -> str:
     return dot_text
 
 
+def _quote_inner_arg(value: str) -> str:
+    """Quote one shell argument, keeping engine interpolation out of its data.
+
+    The engine scans parsed commands for $context tokens even inside shell
+    quotes. Separate literal dollars from adjacent text with shell concatenation
+    so that second pass cannot reinterpret a filename as a context reference.
+    Separating backslashes also avoids recursive engine decoding of \\n / \\t.
+    """
+    parts = re.split(r"([$\\])", value)
+    return "".join(shlex.quote(part) for part in parts if part) or "''"
+
+
+def _substitute_inner_dot(
+    dot: str, values: dict[str, str], commands: dict[str, str]
+) -> str:
+    """Fill inner templates without confusing DOT strings and shell arguments.
+
+    Scalar tokens in tool_command are complete, unquoted shell arguments;
+    command tokens are already shell-quoted fragments. Other attributes
+    (especially prompts) get the original scalar text, not shell quoting.
+    Project inner.dot overrides follow the same contract as synthesize.dot.
+    """
+    prompt_values = {
+        key: _dot_escape_prompt(value) for key, value in (values | commands).items()
+    }
+    command_values = {
+        key: _dot_escape_prompt(_quote_inner_arg(value))
+        for key, value in values.items()
+    } | {key: _dot_escape_prompt(value) for key, value in commands.items()}
+    variable = re.compile(r"\$[A-Za-z_][A-Za-z_0-9]*")
+    # Consume comments and whole quoted attributes before looking for bare
+    # tokens. A prompt can itself contain 'tool_command=\"...\"'; that is data,
+    # not a nested shell attribute. Never substitute data into DOT comments.
+    parts = re.compile(
+        r"(?P<comment>//[^\n]*|/\*.*?\*/)"
+        r'|(?:(?P<attribute>[A-Za-z_][A-Za-z_0-9.]*)\s*=\s*)?"(?:\\.|[^"\\])*"'
+        r"|\$[A-Za-z_][A-Za-z_0-9]*",
+        re.DOTALL,
+    )
+
+    def replace(part: re.Match[str]) -> str:
+        if part.group("comment") is not None:
+            return part.group()
+        replacements = (
+            command_values
+            if part.group("attribute") == "tool_command"
+            else prompt_values
+        )
+        # One pass over ORIGINAL tokens only: a literal $wiki_dir in a source
+        # filename must not become a second substitution or a regex backref.
+        return variable.sub(
+            lambda token: replacements.get(token.group(), token.group()), part.group()
+        )
+
+    return parts.sub(replace, dot)
+
+
 def build_dot(
     source_path: Path,
     wiki_dir: Path,
@@ -371,8 +428,8 @@ def build_dot(
     a folder sub-pipeline without requiring build_dot injection).
 
     ``policy`` — the resolved WikiPolicy for this wiki (from load_policy).
-    Default policy (no project policy/ dir) produces byte-identical output
-    to the pre-Phase-D code that used module-level constants.
+    Values are encoded for their attribute context: DOT strings for prompts,
+    and shell arguments inside DOT strings for tool commands.
 
     ``source_id`` is the stable id the CLI assigned to this source BEFORE
     ingest (Fix 3). It is injected as ``$source_id`` so the ingest node uses
@@ -397,24 +454,23 @@ def build_dot(
     # block -- NOT settable per-node from wiki-weaver) re-verifying a 48-page
     # wiki and never rendered a verdict, falsely quarantining 4/25 sources.
     touched_manifest = touched_manifest_path(wiki_dir)
-    validate_cmd = (
-        f"{sys.executable} {VALIDATE_PY} {wiki_dir} --out {validation_report}"
-    )
+    validate_args = [
+        sys.executable,
+        str(VALIDATE_PY),
+        str(wiki_dir),
+        "--out",
+        str(validation_report),
+    ]
     # Append --config when the wiki supplies a project validator config so that
     # the in-pipeline validate node uses the same constants as cmd_lint.
     if policy.validator_config_path is not None:
-        validate_cmd += f" --config {policy.validator_config_path}"
-
-    normalize_cmd = f"{sys.executable} {NORMALIZE_PY} {wiki_dir}"
-    footnotes_cmd = f"{sys.executable} {FOOTNOTES_PY} {wiki_dir}"
-    normalize_unicode_cmd = f"{sys.executable} {NORMALIZE_UNICODE_PY} {wiki_dir}"
+        validate_args += ["--config", str(policy.validator_config_path)]
 
     substitutions = {
         "$source_path": str(source_path),
         "$wiki_dir": str(wiki_dir),
         "$validation_report": str(validation_report),
-        # Schema / rubric: project override or engine default (byte-identical
-        # for default wikis because policy defaults == the original constants).
+        # Schema / rubric: project override or engine default.
         "$schema_path": str(policy.schema_path),
         # assess uses the PER-SOURCE convergence rubric, NOT the whole-corpus
         # eval rubric (which would vote `refine` forever on a single article).
@@ -422,16 +478,24 @@ def build_dot(
         # $rubric_path retained for any eval-grading reuse; no longer referenced
         # by the inner pipeline's assess node (kept reserved for the eval grader).
         "$rubric_path": str(RUBRIC_PATH),
-        "$normalize_cmd": normalize_cmd,
-        "$footnotes_cmd": footnotes_cmd,
-        "$normalize_unicode_cmd": normalize_unicode_cmd,
-        "$validate_cmd": validate_cmd,
         "$touched_manifest": str(touched_manifest),
         "$max_cycles": str(policy.max_cycles),
         "$source_id": str(source_id),
     }
-    for var, value in substitutions.items():
-        dot = dot.replace(var, value)
+    command_args = {
+        "$normalize_cmd": [sys.executable, str(NORMALIZE_PY), str(wiki_dir)],
+        "$footnotes_cmd": [sys.executable, str(FOOTNOTES_PY), str(wiki_dir)],
+        "$normalize_unicode_cmd": [
+            sys.executable,
+            str(NORMALIZE_UNICODE_PY),
+            str(wiki_dir),
+        ],
+        "$validate_cmd": validate_args,
+    }
+    commands = {
+        key: " ".join(_quote_inner_arg(arg) for arg in args)
+        for key, args in command_args.items()
+    }
 
     # Apply per-node provider / model overrides from policy.
     #
@@ -443,7 +507,9 @@ def build_dot(
     #   - per-stage overrides from wiki.config.yaml take effect.
     dot = _substitute_models(dot, policy)
 
-    return dot
+    # Substitute model defaults before inserting path text, which can itself
+    # contain strings resembling model attributes.
+    return _substitute_inner_dot(dot, substitutions, commands)
 
 
 # --------------------------------------------------------------------------

@@ -233,9 +233,10 @@ def test_build_dot_substitutes_touched_manifest(tmp_path: Path) -> None:
     src.write_text("# s\n\nbody\n", encoding="utf-8")
 
     dot = er.build_dot(src, wiki, load_policy(wiki), source_id=7)
-    assert "$touched_manifest" not in dot
-    assert str(touched_manifest_path(wiki)) in dot
-    validate_or_raise(parse_dot(dot))
+    graph = parse_dot(dot)
+    assert "$touched_manifest" not in graph.nodes["assess"].prompt
+    assert str(touched_manifest_path(wiki)) in graph.nodes["assess"].prompt
+    validate_or_raise(graph)
 
 
 def test_ingest_setup_emits_manifest_key_and_clears_stale(
