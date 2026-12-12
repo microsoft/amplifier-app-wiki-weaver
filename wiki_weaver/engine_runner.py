@@ -386,6 +386,16 @@ def _substitute_inner_command(
     # quotes. The complete command is DOT-encoded once after substitution.
     escapes = {"\\": "\\", '"': '"', "n": "\n", "t": "\t"}
     command = re.sub(r'\\([\\"nt])', lambda m: escapes[m[1]], command)
+    # Conservatively reject entire commands combining build-time tokens with
+    # nested-shell syntax, even when a marker might be quoted literal text.
+    # Quote tracking below cannot safely identify which interpreter owns it.
+    # Check the TEMPLATE only, never data inserted from a filename.
+    if any(marker in command for marker in ("$(", "`", "<<")):
+        raise ValueError(
+            "Unsupported nested shell syntax with inner template tokens in "
+            "tool_command: command substitutions, backticks, and heredocs "
+            "require an external script receiving quoted path arguments"
+        )
     quote = ""
     result: list[str] = []
     pos = 0

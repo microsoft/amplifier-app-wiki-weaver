@@ -27,6 +27,11 @@ from wiki_weaver import dashboard as dash
 from wiki_weaver.index import build_indexes
 
 _CODE = '</script><img src=x onerror="window.__wikiSentinel=1"> & <tag>'
+_REVIEW_TEXT = r"\g<1> \n \1 __ENRICHMENT_STYLE__ __PAGES_JSON__"
+_REVIEW_TYPE = 'concept" onmouseover="window.__wikiSentinel=21'
+_REVIEW_TITLE = 'Review "><img src=x onerror=window.__wikiSentinel=22> ' + _REVIEW_TEXT
+_REVIEW_TAG = 'tag"><img src=x onerror=window.__wikiSentinel=23>'
+_REVIEW_FILENAME = 'z-file"><img src=x onerror=window.__wikiSentinel=24>.md'
 _ATTACKS = [
     '<script>window.__wikiSentinel="script"</script>',
     '<img src="data:," onerror="window.__wikiSentinel=\'event\'">',
@@ -99,6 +104,19 @@ def _build_synthetic(root):
         "tags: ['</script><script>window.__wikiSentinel=8</script>']\n"
         "---\n# Beta\n\nNavigation arrived.\n",
         encoding="utf-8",
+    )
+    (corpus / "review.md").write_text(
+        f"---\ntitle: {_REVIEW_TITLE}\ntype: {_REVIEW_TYPE}\n"
+        f"tags: [{_REVIEW_TAG}]\naliases: [review-alias]\n---\n"
+        "# Review\n\n"
+        "[[review-alias|<img src=x onerror=window.__wikiSentinel=25> alias]]\n\n"
+        '<a class="wl" data-p="1" onclick="window.__wikiSentinel=26">manual safe</a>\n\n'
+        '<a class="wl" data-p="1&quot; onclick=&quot;window.__wikiSentinel=27">manual bad</a>\n\n'
+        f"```text\n{_REVIEW_TEXT}\n```\n",
+        encoding="utf-8",
+    )
+    (corpus / _REVIEW_FILENAME).write_text(
+        "# Filename page\n\nFilename is data.\n", encoding="utf-8"
     )
     theme_dir = corpus / ".wiki" / "dashboard"
     theme_dir.mkdir(parents=True)
@@ -318,6 +336,50 @@ class _CDP:
         return result["result"].get("value")
 
 
+def _check_review_inputs(cdp, artifacts):
+    """Probe named review boundaries throughout actual client-side rendering."""
+    probe = cdp.evaluate("""(()=>{
+        const events=()=>[...document.querySelectorAll('*')].flatMap(el=>
+            [...el.attributes].filter(a=>/^on/i.test(a.name)).map(a=>a.name));
+        const titles=PAGES.map(p=>p.t), types=PAGES.map(p=>p.y);
+        const review=PAGES.findIndex(p=>p.s==='review');
+        navigateTo(review);
+        const meta=document.querySelector('#page-meta-bar').textContent;
+        const code=document.querySelector('#article pre code').textContent.trimEnd();
+        const alias=[...document.querySelectorAll('#article .wl')].find(el=>el.textContent.endsWith(' alias'));
+        const aliasText=alias.textContent;
+        alias.click();
+        const aliasHash=location.hash;
+        const manual=[...document.querySelectorAll('#article .wl')].find(el=>el.textContent==='manual bad');
+        manual.click();
+        const badHash=location.hash;
+        const safe=[...document.querySelectorAll('#article .wl')].find(el=>el.textContent==='manual safe');
+        safe.click();
+        const safeHeading=document.querySelector('#article h1').textContent;
+        PAGES.forEach((p,i)=>{
+            navigateTo(i);
+            document.querySelectorAll('*').forEach(el=>{
+                ['error','load','mouseover','focus'].forEach(t=>el.dispatchEvent(new Event(t)));
+            });
+        });
+        return {sentinel:window.__wikiSentinel,events:events(),titles,types,meta,code,
+            aliasText,aliasHash,badHash,safeHeading,review,
+            navText:document.querySelector('#nav-tree').textContent};
+    })()""")
+    assert probe["sentinel"] == 0 and probe["events"] == [], probe
+    assert _REVIEW_TITLE in probe["titles"] and _REVIEW_TYPE in probe["types"], probe
+    assert _REVIEW_TYPE in probe["meta"] and _REVIEW_TAG in probe["meta"], probe
+    assert probe["code"] == _REVIEW_TEXT and _REVIEW_TEXT in probe["navText"], probe
+    assert probe["aliasText"] == "<img src=x onerror=window.__wikiSentinel=25> alias"
+    assert probe["aliasHash"] == probe["badHash"] == f"#page-{probe['review']}", probe
+    assert probe["safeHeading"] == "Beta", probe
+    assert dash._slug(Path(_REVIEW_FILENAME).stem) in probe["titles"], probe
+    (artifacts / "review-dom.html").write_text(
+        cdp.evaluate("document.documentElement.outerHTML"), encoding="utf-8"
+    )
+    return probe
+
+
 @pytest.mark.skipif(
     os.environ.get("WIKI_WEAVER_BROWSER_TEST") != "1",
     reason="opt-in: WIKI_WEAVER_BROWSER_TEST=1 uv run pytest eval/test_dashboard_html.py -q",
@@ -474,6 +536,7 @@ def test_real_chrome_final_dashboard(tmp_path):
                 (artifacts / "beta-dom.html").write_text(
                     cdp.evaluate("document.documentElement.outerHTML"), encoding="utf-8"
                 )
+                probe["reviewInputs"] = _check_review_inputs(cdp, artifacts)
                 probe["requests"] = [
                     event["params"]["request"]["url"]
                     for event in cdp.events

@@ -359,3 +359,50 @@ def test_custom_command_without_build_tokens_is_unchanged(inputs):
     dot = er.build_dot(source, wiki, load_policy(wiki))
     assert dot == template
     assert parse_dot(dot).nodes == parse_dot(template).nodes
+
+
+@pytest.mark.parametrize("form", ["command-substitution", "backticks", "heredoc"])
+def test_custom_nested_forms_base_execution_and_explicit_current_error(inputs, form):
+    """7db4302's raw substitution worked here; current code must not silently alter it."""
+    source, wiki, _ = inputs("ordinary")
+    recorder = wiki.parent / "nested_recorder.py"
+    recorder.write_text(
+        "import json,sys\n"
+        "print(json.dumps({'args':sys.argv[1:],'stdin':sys.stdin.read()}))\n",
+        encoding="utf-8",
+    )
+    record = shlex.join([sys.executable, str(recorder)])
+    forms = {
+        "command-substitution": f'{record} "$(printf %s "$source_path")"',
+        "backticks": f'{record} "`printf %s "$source_path"`"',
+        "heredoc": f"{record} <<'WIKI_EOF'\n$source_path\nWIKI_EOF\n",
+    }
+    command = forms[form]
+    template = (
+        "digraph custom {\nstart [shape=Mdiamond]\n"
+        f'record [shape=parallelogram, tool_command="{er._dot_escape_prompt(command)}"]\n'
+        "done [shape=Msquare]\nstart -> record -> done\n}\n"
+    )
+    # Replica of the ORIGINAL raw .replace operation, followed by the selected
+    # engine parser and a real shell invoking only the synthetic recorder.
+    legacy_graph = parse_dot(template.replace("$source_path", str(source)))
+    validate_or_raise(legacy_graph)
+    completed = subprocess.run(
+        legacy_graph.nodes["record"].attrs["tool_command"],
+        shell=True,
+        input="",
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    expected = (
+        {"args": [], "stdin": f"{source}\n"}
+        if form == "heredoc"
+        else {"args": [str(source)], "stdin": ""}
+    )
+    assert json.loads(completed.stdout) == expected
+    override = wiki / ".wiki" / "policy" / "inner.dot"
+    override.write_text(template, encoding="utf-8")
+    with pytest.raises(ValueError, match="Unsupported nested shell"):
+        er.build_dot(source, wiki, load_policy(wiki))

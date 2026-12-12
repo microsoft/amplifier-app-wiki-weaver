@@ -878,7 +878,7 @@ function buildSidebar(){
         const p=PAGES[i];
         const tc=p.y?'tdot tdot-'+p.y:'tdot';
         return '<div class="nav-item" data-p="'+i+'" role="treeitem">'+
-               '<span class="'+tc+'"></span>'+esc(p.t)+'</div>';
+               '<span class="'+esc(tc)+'"></span>'+esc(p.t)+'</div>';
       }).join('');
     tree.appendChild(det);
   });
