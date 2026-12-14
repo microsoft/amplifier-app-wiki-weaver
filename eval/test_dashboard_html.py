@@ -109,11 +109,13 @@ def test_final_body_preserves_markdown_tables_alignment_and_wikilinks(tmp_path: 
     assert _CODE in "".join(parsed.text)
     assert ("a", {"class": "wl", "data-p": "1", "rel": "noopener noreferrer"}) in parsed.elements
 
-    # Table column alignment survives sanitization via align attributes.
+    # Table column alignment survives sanitization via align attributes,
+    # and default th CSS does not override aligned headers.
     th_aligns = [attrs.get("align") for tag, attrs in parsed.elements if tag == "th"]
     td_aligns = [attrs.get("align") for tag, attrs in parsed.elements if tag == "td"]
     assert th_aligns == ["left", "center", "right"]
     assert td_aligns == ["left", "center", "right"]
+    assert ".article-body th:not([align]){text-align:left}" in html
 
     hrefs = {attrs["href"] for tag, attrs in parsed.elements if tag == "a" and "href" in attrs}
     assert {
@@ -237,6 +239,9 @@ def test_page_template_markers_remain_data(tmp_path: Path) -> None:
     [
         "</StYlE><script>window.__wikiSentinel=1</script>",
         "1; } body { background: url(https://evil.invalid/leak); } :root { --x: 1",
+        'image-set("https://evil.invalid/leak" 1x)',
+        "image-set(url(https://evil.invalid/leak) 1x)",
+        "var(--fallback, url(https://evil.invalid/leak))",
     ],
 )
 def test_enrichment_data_sanitized_against_style_and_css_breakout(

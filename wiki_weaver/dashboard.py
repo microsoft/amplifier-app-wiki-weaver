@@ -195,8 +195,13 @@ _CONTRAST_PAIRS: list[tuple[str, str, float]] = [
 # ── CSS escaping (spec §4) ────────────────────────────────────────────────────
 
 
+_URL_STRING_FUNCTIONS = frozenset(
+    {"url", "image-set", "-webkit-image-set", "image", "src"}
+)
+
+
 def _has_offorigin_url(tokens: list[Any]) -> bool:
-    """Return True if any url() token in *tokens* references a non-data: URI."""
+    """Return True if any URL reference in *tokens* uses a non-data: URI."""
     for tok in tokens:
         ttype = getattr(tok, "type", None)
         if ttype == "url":
@@ -205,12 +210,15 @@ def _has_offorigin_url(tokens: list[Any]) -> bool:
                 return True
         elif ttype == "function":
             lname: str = getattr(tok, "lower_name", "") or ""
-            if lname == "url":
-                for arg in getattr(tok, "arguments", []) or []:
+            args = getattr(tok, "arguments", None) or []
+            if lname in _URL_STRING_FUNCTIONS:
+                for arg in args:
                     if getattr(arg, "type", None) == "string":
                         v: str = getattr(arg, "value", "") or ""
                         if not v.strip().lower().startswith("data:"):
                             return True
+            if args and _has_offorigin_url(args):
+                return True
         # Recurse into block content / prelude
         content = getattr(tok, "content", None)
         if content and _has_offorigin_url(content):
@@ -738,7 +746,8 @@ details.nav-group[open] .group-chev{transform:rotate(90deg)}
   padding-left:12px;color:var(--wiki-text-secondary);margin:1em 0}
 .article-body table{border-collapse:collapse;width:100%;margin:1em 0;font-size:.9em}
 .article-body th,.article-body td{border:1px solid var(--wiki-border);padding:6px 10px}
-.article-body th{background:var(--wiki-subtle);font-weight:600;text-align:left}
+.article-body th{background:var(--wiki-subtle);font-weight:600}
+.article-body th:not([align]){text-align:left}
 .article-body a,.wl{color:var(--wiki-accent);text-decoration:none;cursor:pointer}
 .article-body a:hover,.wl:hover{color:var(--wiki-accent-hover);text-decoration:underline}
 /* === Panels (outline + backlinks) === */

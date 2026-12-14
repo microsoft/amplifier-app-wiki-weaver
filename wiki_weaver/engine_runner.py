@@ -424,6 +424,16 @@ def _substitute_inner_command(
             result.append(command[pos : pos + 2])
             pos += 2
             continue
+        if not quote and char == "#" and (
+            pos == 0 or command[pos - 1] in " \t\n;&|("
+        ):
+            newline = command.find("\n", pos)
+            if newline == -1:
+                result.append(command[pos:])
+                break
+            result.append(command[pos : newline + 1])
+            pos = newline + 1
+            continue
         if char in ("'", '"'):
             if not quote:
                 quote = char
@@ -452,7 +462,7 @@ def _substitute_inner_dot(
     # not a nested shell attribute. Never substitute data into DOT comments.
     parts = re.compile(
         r"(?P<comment>//[^\n]*|/\*.*?\*/)"
-        r'|(?:(?P<attribute>[A-Za-z_][A-Za-z_0-9.]*)\s*=\s*)?"(?:\\.|[^"\\])*"'
+        r'|(?:(?:"(?P<qattribute>[^"\\]*)"|(?P<attribute>[A-Za-z_][A-Za-z_0-9.]*))\s*=\s*)?"(?P<value>(?:\\.|[^"\\])*)"'
         r"|\$[A-Za-z_][A-Za-z_0-9]*",
         re.DOTALL,
     )
@@ -460,11 +470,12 @@ def _substitute_inner_dot(
     def replace(part: re.Match[str]) -> str:
         if part.group("comment") is not None:
             return part.group()
-        if part.group("attribute") == "tool_command":
-            opener = part.group().index('"') + 1
+        attr_name = part.group("attribute") or part.group("qattribute")
+        if attr_name == "tool_command":
+            val_start = part.start("value") - part.start()
             return (
-                part.group()[:opener]
-                + _substitute_inner_command(part.group()[opener:-1], values, commands)
+                part.group()[:val_start]
+                + _substitute_inner_command(part.group("value"), values, commands)
                 + '"'
             )
         # One pass over ORIGINAL tokens only: a literal $wiki_dir in a source

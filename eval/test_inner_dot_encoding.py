@@ -354,3 +354,44 @@ def test_custom_nested_forms_base_execution_and_explicit_current_error(inputs, f
     override.write_text(template, encoding="utf-8")
     with pytest.raises(ValueError, match="Unsupported nested shell"):
         er.build_dot(source, wiki, load_policy(wiki))
+
+
+def test_quoted_tool_command_key_and_hash_comment_quotes_still_shell_quote(inputs):
+    """Quoted DOT attribute key and '#' comments containing apostrophes stay safe."""
+    source, wiki, _ = inputs("w x; touch pwned_marker #")
+    marker = wiki.parent / "pwned_marker"
+    recorder = wiki.parent / "qkey_recorder.py"
+    recorder.write_text(
+        "import json,sys\nprint(json.dumps({'args':sys.argv[1:]}))\n",
+        encoding="utf-8",
+    )
+    override = wiki / ".wiki" / "policy" / "inner.dot"
+    override.parent.mkdir(parents=True, exist_ok=True)
+    record = f"{shlex.quote(sys.executable)} {shlex.quote(str(recorder))}"
+    cmd_qkey = er._dot_escape_prompt(record + " $wiki_dir")
+    cmd_hcmt = er._dot_escape_prompt("true # it's fine\n" + record + " $wiki_dir")
+    template = (
+        "digraph custom {\n"
+        "start [shape=Mdiamond]\n"
+        f'qkey [shape=parallelogram, "tool_command"="{cmd_qkey}"]\n'
+        f'hcmt [shape=parallelogram, tool_command="{cmd_hcmt}"]\n'
+        "done [shape=Msquare]\n"
+        "start -> qkey -> hcmt -> done\n"
+        "}\n"
+    )
+    override.write_text(template, encoding="utf-8")
+
+    graph = parse_dot(er.build_dot(source, wiki, load_policy(wiki)))
+    validate_or_raise(graph)
+    for node_id in ("qkey", "hcmt"):
+        completed = subprocess.run(
+            graph.nodes[node_id].attrs["tool_command"],
+            shell=True,
+            cwd=str(wiki.parent),
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert json.loads(completed.stdout)["args"] == [str(wiki)]
+    assert not marker.exists()
