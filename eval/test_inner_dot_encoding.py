@@ -370,20 +370,23 @@ def test_quoted_tool_command_key_and_hash_comment_quotes_still_shell_quote(input
     record = f"{shlex.quote(sys.executable)} {shlex.quote(str(recorder))}"
     cmd_qkey = er._dot_escape_prompt(record + " $wiki_dir")
     cmd_hcmt = er._dot_escape_prompt("true # it's fine\n" + record + " $wiki_dir")
+    cmd_rparen = er._dot_escape_prompt("(true)# it's fine\n" + record + " $wiki_dir")
     template = (
         "digraph custom {\n"
         "start [shape=Mdiamond]\n"
         f'qkey [shape=parallelogram, "tool_command"="{cmd_qkey}"]\n'
+        f'ccmt [shape=parallelogram, tool_command /* note */ = /* note */ "{cmd_qkey}"]\n'
         f'hcmt [shape=parallelogram, tool_command="{cmd_hcmt}"]\n'
+        f'rcmt [shape=parallelogram, tool_command="{cmd_rparen}"]\n'
         "done [shape=Msquare]\n"
-        "start -> qkey -> hcmt -> done\n"
+        "start -> qkey -> ccmt -> hcmt -> rcmt -> done\n"
         "}\n"
     )
     override.write_text(template, encoding="utf-8")
 
     graph = parse_dot(er.build_dot(source, wiki, load_policy(wiki)))
     validate_or_raise(graph)
-    for node_id in ("qkey", "hcmt"):
+    for node_id in ("qkey", "ccmt", "hcmt", "rcmt"):
         completed = subprocess.run(
             graph.nodes[node_id].attrs["tool_command"],
             shell=True,
@@ -395,3 +398,14 @@ def test_quoted_tool_command_key_and_hash_comment_quotes_still_shell_quote(input
         )
         assert json.loads(completed.stdout)["args"] == [str(wiki)]
     assert not marker.exists()
+
+    # Unquoted ANSI-C $'...' quoting is rejected explicitly when combined with tokens.
+    ansic_cmd = er._dot_escape_prompt("echo $'a\\'b'; " + record + " $wiki_dir")
+    override.write_text(
+        "digraph custom {\n"
+        f'a [shape=parallelogram, tool_command="{ansic_cmd}"]\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Unsupported ANSI-C quoting"):
+        er.build_dot(source, wiki, load_policy(wiki))

@@ -424,8 +424,13 @@ def _substitute_inner_command(
             result.append(command[pos : pos + 2])
             pos += 2
             continue
+        if not quote and command[pos : pos + 2] == "$'":
+            raise ValueError(
+                "Unsupported ANSI-C quoting ($'...') with inner template tokens in "
+                "tool_command: use standard quotes or an external script"
+            )
         if not quote and char == "#" and (
-            pos == 0 or command[pos - 1] in " \t\n;&|("
+            pos == 0 or command[pos - 1] in " \t\n;&|()"
         ):
             newline = command.find("\n", pos)
             if newline == -1:
@@ -460,9 +465,10 @@ def _substitute_inner_dot(
     # Consume comments and whole quoted attributes before looking for bare
     # tokens. A prompt can itself contain 'tool_command=\"...\"'; that is data,
     # not a nested shell attribute. Never substitute data into DOT comments.
+    ws_or_comment = r"(?:\s|//[^\n]*|/\*.*?\*/)*"
     parts = re.compile(
         r"(?P<comment>//[^\n]*|/\*.*?\*/)"
-        r'|(?:(?:"(?P<qattribute>[^"\\]*)"|(?P<attribute>[A-Za-z_][A-Za-z_0-9.]*))\s*=\s*)?"(?P<value>(?:\\.|[^"\\])*)"'
+        rf'|(?:(?:"(?P<qattribute>[^"\\]*)"|(?P<attribute>[A-Za-z_][A-Za-z_0-9.]*)){ws_or_comment}={ws_or_comment})?"(?P<value>(?:\\.|[^"\\])*)"'
         r"|\$[A-Za-z_][A-Za-z_0-9]*",
         re.DOTALL,
     )
