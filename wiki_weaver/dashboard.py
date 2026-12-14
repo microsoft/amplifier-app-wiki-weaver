@@ -60,6 +60,7 @@ import nh3 as _nh3
 import tinycss2 as _tinycss2
 
 _MD_EXT = ["tables", "fenced_code", "sane_lists"]
+_MD_EXT_CONFIG = {"tables": {"use_align_attribute": True}}
 
 # Explicit reading-view policy, independent of upstream default allowlists.
 # No ids/names (DOM clobbering), style attributes, forms, SVG/MathML, or embeds.
@@ -110,8 +111,8 @@ _BODY_ATTRIBUTES = {
     "code": {"class"},  # fenced-code language hints
     "img": {"src", "alt", "title", "width", "height"},
     "ol": {"start"},
-    "td": {"colspan", "rowspan"},
-    "th": {"colspan", "rowspan", "scope"},
+    "td": {"align", "colspan", "rowspan"},
+    "th": {"align", "colspan", "rowspan", "scope"},
 }
 
 # ── Index layer (increment 1 — consumed here) ─────────────────────────────────
@@ -462,7 +463,9 @@ _WIKILINK_RE = re.compile(r"\[\[([^\]|#]+)(?:[#|]([^\]]*))?\]\]")
 
 def _render_markdown(text: str) -> str:
     """Render markdown to HTML via the (hard-dependency) ``markdown`` package."""
-    return _md_lib.markdown(text, extensions=_MD_EXT)
+    return _md_lib.markdown(
+        text, extensions=_MD_EXT, extension_configs=_MD_EXT_CONFIG
+    )
 
 
 def _sanitize_body_html(html: str) -> str:
@@ -603,8 +606,8 @@ def _read_indexes_safe(corpus_dir: Path) -> dict[str, Any]:
 def _safe_json(obj: Any) -> str:
     """Compact JSON safe for embedding inside ``<script>`` elements."""
     s = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
-    # Prevent `</script>` / `</style>` in content values from closing the tag.
-    return s.replace("</", r"<\/")
+    # Escape `<` so `</script>`, `<!--`, and `<script>` cannot break script tokenization.
+    return s.replace("<", r"\u003c")
 
 
 # ── HTML template ─────────────────────────────────────────────────────────────
@@ -1280,8 +1283,8 @@ def build_dashboard(
         tinycss2 parse→filter→reserialize before inlining).  Domain-opaque.
     enrichment_data
         Optional ``{key: value}`` dict emitted as ``--key: value`` CSS custom
-        properties in a scoped ``<style>`` block. Raw ``<`` is CSS-escaped to
-        prevent HTML tag breakout; this is not CSS declaration validation.
+        properties in a scoped ``<style>`` block, sanitized through the same
+        tinycss2 policy as ``enrichment_css``.
     """
     corpus = Path(corpus_dir).expanduser().resolve()
     out = Path(out_path).expanduser().resolve()
@@ -1341,13 +1344,12 @@ def build_dashboard(
         for k, v in enrichment_data.items():
             var_name = k if k.startswith("--") else f"--{k}"
             var_pairs.append(f"  {var_name}: {v};")
-        enrichment_data_style = (
-            '<style id="wiki-enrich-data">\n:root {\n'
-            # Same HTML raw-text boundary as enrichment_css: no user key/value
-            # may close the style element. CSS syntax policy is separate.
-            + "\n".join(var_pairs).replace("<", r"\3c ")
-            + "\n}\n</style>"
-        )
+        raw_data_css = ":root {\n" + "\n".join(var_pairs) + "\n}"
+        safe_data_css = _sanitize_enrichment_css(raw_data_css)
+        if safe_data_css is not None:
+            enrichment_data_style = (
+                f'<style id="wiki-enrich-data">\n{safe_data_css}\n</style>'
+            )
 
     # ── Enrichment CSS → sanitized (spec §4) ──────────────────────────────
     enrichment_style = ""

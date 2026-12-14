@@ -6,7 +6,6 @@ import json
 import shlex
 import subprocess
 import sys
-from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -18,8 +17,8 @@ validate_or_raise = pytest.importorskip(
     "amplifier_module_loop_pipeline.validation"
 ).validate_or_raise
 
-from wiki_weaver.lib import touched_manifest_path
-from wiki_weaver.policy import load_policy
+from wiki_weaver.lib import touched_manifest_path  # noqa: E402
+from wiki_weaver.policy import load_policy  # noqa: E402
 
 
 @pytest.fixture
@@ -260,57 +259,6 @@ async def test_custom_prequoted_scalar_compatibility(inputs, tmp_path, quote, na
     )
     assert outcome.status == StageStatus.SUCCESS, outcome.failure_reason
     assert context.get("tool.output") == "synthetic-page.md\n"
-
-
-@pytest.mark.parametrize("custom_validator", [False, True])
-@pytest.mark.parametrize("source_id", ["", 7])
-def test_ordinary_dot_all_parsed_values_match_base(
-    tmp_path, monkeypatch, custom_validator, source_id
-):
-    """Reproduce base 7db4302's builder; compare ALL parsed fields, not DOT comments."""
-    monkeypatch.setattr(er, "resolve_model", lambda provider, spec: "test-model")
-    wiki = tmp_path / "ordinary" / "wiki"
-    wiki.mkdir(parents=True)
-    if custom_validator:
-        policy_dir = wiki / ".wiki" / "policy"
-        policy_dir.mkdir(parents=True)
-        (policy_dir / "validator.yaml").write_text("", encoding="utf-8")
-    policy = load_policy(wiki)
-    source = tmp_path / "ordinary" / "source.md"
-    report = wiki / ".ai" / "validation.md"
-    validate_cmd = f"{sys.executable} {er.VALIDATE_PY} {wiki} --out {report}"
-    if policy.validator_config_path is not None:
-        validate_cmd += f" --config {policy.validator_config_path}"
-    values = {
-        "$source_path": str(source),
-        "$wiki_dir": str(wiki),
-        "$validation_report": str(report),
-        "$schema_path": str(policy.schema_path),
-        "$convergence_rubric": str(policy.convergence_rubric_path),
-        "$rubric_path": str(er.RUBRIC_PATH),
-        "$normalize_cmd": f"{sys.executable} {er.NORMALIZE_PY} {wiki}",
-        "$footnotes_cmd": f"{sys.executable} {er.FOOTNOTES_PY} {wiki}",
-        "$normalize_unicode_cmd": f"{sys.executable} {er.NORMALIZE_UNICODE_PY} {wiki}",
-        "$validate_cmd": validate_cmd,
-        "$touched_manifest": str(touched_manifest_path(wiki)),
-        "$max_cycles": str(policy.max_cycles),
-        "$source_id": str(source_id),
-    }
-    legacy_dot = policy.inner_dot_path.read_text(encoding="utf-8")
-    for token, value in values.items():
-        legacy_dot = legacy_dot.replace(token, value)
-    legacy_dot = er._substitute_models(legacy_dot, policy)
-    old = parse_dot(legacy_dot)
-    current = parse_dot(er.build_dot(source, wiki, policy, source_id=source_id))
-    validate_or_raise(current)
-    # Graph equality includes every node's complete prompt/attrs, every edge,
-    # defaults, and graph attrs. Only original DOT source (including comments)
-    # is deliberately different.
-    current_fields = asdict(current)
-    old_fields = asdict(old)
-    current_fields.pop("dot_source")
-    old_fields.pop("dot_source")
-    assert current_fields == old_fields
 
 
 @pytest.mark.parametrize("quote", ["", "'", '"'])

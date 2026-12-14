@@ -232,13 +232,9 @@ inline styles, forms, SVG/MathML, and active embeds are removed. The dashboard's
 own navigation script remains enabled. Images and links can still reference
 external resources; sanitization is not a network/privacy sandbox.
 
-Owner `custom.css` remains trusted and verbatim. Consumer `enrichment_css` keeps
-its existing tinycss2 policy. `enrichment_data` escapes `<` against HTML style-tag
-breakout, but does not validate CSS declaration syntax.
-
-Run the optional real-browser regression with a fresh isolated Chrome profile:
-`WIKI_WEAVER_BROWSER_TEST=1 uv run pytest eval/test_dashboard_html.py -q`
-(requires Chrome/Chromium and `websockets`; otherwise it explicitly skips).
+Owner `custom.css` remains trusted and verbatim. Both consumer `enrichment_css`
+and `enrichment_data` go through the `tinycss2` CSS sanitizer (no `@import`,
+`@charset`, off-origin `url()`, or raw `<` style-tag breakout).
 
 ### Theming
 
