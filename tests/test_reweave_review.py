@@ -55,6 +55,13 @@ def planned(w: Path) -> None:
     assert code == 0 and data["verdict"] == "planned", out
 
 
+def plan_of(w: Path) -> dict:
+    """The pending plan; a test that reads it expects one."""
+    plan = rw.load_plan(w)
+    assert plan is not None
+    return plan
+
+
 def clean(w: Path) -> bool:
     return not git(w, "status", "--porcelain").strip() and not (w / ".wiki" / "work").exists()
 
@@ -83,16 +90,16 @@ def test_c1_a_stale_plan_stops_a_run_that_would_apply_it(w: Path):
     """A correction added between the dry run and the apply used to make the run plan again
     and apply the new plan unreviewed."""
     planned(w)
-    first = rw.load_plan(w)["plan_id"]
+    first = plan_of(w)["plan_id"]
     (w / "lens" / "corrections" / "silence.md").write_text(
         "What's wrong: someone did not reply.\nFix: remove it.\nWhy: silence says nothing.\n"
     )
     code, data, out = run(w)
     assert code == 2 and "--replan" in data["errored"][0]["reason"], out
-    assert rw.load_plan(w)["plan_id"] == first and data["model_calls"] == 0
+    assert plan_of(w)["plan_id"] == first and data["model_calls"] == 0
     assert not (w / "pia-lund.md").exists()
     code, data, out = run(w, "--dry-run", "--replan")  # plan again, for review
-    assert code == 0 and rw.load_plan(w)["plan_id"] != first, out
+    assert code == 0 and plan_of(w)["plan_id"] != first, out
 
 
 def test_c1_a_run_applies_only_a_reviewed_plan(w: Path):
@@ -110,7 +117,7 @@ def test_c1_a_run_applies_only_a_reviewed_plan(w: Path):
 
 def test_c1_skipped_stays_skipped_and_an_unknown_status_stops(w: Path):
     planned(w)
-    plan = rw.load_plan(w)
+    plan = plan_of(w)
     plan["items"][0].update(status="skip", reason="a typo for skipped")
     rw.save_plan(w, plan)
     code, data, out = run(w)
@@ -126,13 +133,18 @@ def test_c1_skipped_stays_skipped_and_an_unknown_status_stops(w: Path):
 # ---------------------------------------------------------------- I6: plan paths
 
 
-@pytest.mark.parametrize("field,value", [("slug", "../escaped"), ("part_pages", ["../escaped.md"])])
-def test_i6_a_plan_path_outside_the_wiki_is_refused(w: Path, field: str, value):
-    """A hand-edited slug of ../escaped wrote outside the wiki and bricked recovery."""
+@pytest.mark.parametrize(
+    "field,how",
+    [("slug", "up"), ("slug", "absolute"), ("part_pages", "up"), ("part_pages", "absolute")],
+)
+def test_i6_a_plan_path_outside_the_wiki_is_refused(w: Path, field: str, how: str):
+    """A hand-edited slug of ../escaped wrote outside the wiki and bricked recovery. An
+    absolute path is refused the same way."""
     planned(w)
-    plan = rw.load_plan(w)
+    target = "../escaped" if how == "up" else str(w.parent / "escaped")
+    plan = plan_of(w)
     item = next(i for i in plan["items"] if (field == "slug") == (i["kind"] == "create"))
-    item[field] = value
+    item[field] = target if field == "slug" else [f"{target}.md"]
     rw.save_plan(w, plan)
     code, data, out = run(w)
     assert code == 2 and field in data["errored"][0]["reason"], out
@@ -140,6 +152,24 @@ def test_i6_a_plan_path_outside_the_wiki_is_refused(w: Path, field: str, value):
     assert run(w, "--dry-run", "--replan")[0] == 0  # nothing is bricked
     code, data, out = run(w)
     assert code == 0 and data["outcome"] == "applied", out
+
+
+@pytest.mark.parametrize("field", ["slug", "part_pages"])
+def test_i6_a_plan_page_that_is_a_symbolic_link_is_refused(w: Path, field: str):
+    """A page name at the wiki root that links to a file outside the wiki."""
+    planned(w)
+    outside = w.parent / "outside.md"
+    outside.write_text("not the wiki's\n")
+    (w / "linked.md").symlink_to(outside)
+    plan = plan_of(w)
+    item = next(i for i in plan["items"] if (field == "slug") == (i["kind"] == "create"))
+    item[field] = "linked" if field == "slug" else [*item["part_pages"], "linked.md"]
+    rw.save_plan(w, plan)
+    code, data, out = run(w)
+    assert code == 2 and "symbolic link" in data["errored"][0]["reason"], out
+    assert field in data["errored"][0]["reason"], out
+    assert outside.read_text() == "not the wiki's\n"
+    assert data["model_calls"] == 0 and not (w / ".wiki" / "work").exists()
 
 
 def test_i6_plan_check_on_load_names_each_problem(w: Path, monkeypatch):
@@ -488,7 +518,7 @@ def test_i1_a_hand_edit_cannot_widen_a_corrections_pages(w: Path):
     )
     code, data, out = run(w, "--dry-run")
     assert code == 0, out
-    plan = rw.load_plan(w)
+    plan = plan_of(w)
     (item,) = plan["items"]
     assert item["part_pages"] == ["wren-talbot.md"]
     item["part_pages"] = ["wren-talbot.md", "ivo.md"]
