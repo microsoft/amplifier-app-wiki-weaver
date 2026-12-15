@@ -90,14 +90,32 @@ contract fixes what callers touch so the engine can change freely underneath.
 
 - The `feedback` verb and its flags — promoted when an upstream app or Team Pulse calls it.
 - The `reweave` verb — promoted, as one clause, when Team Pulse's job calls it. Today:
-  `reweave --wiki <dir> [--dry-run] [--sources] [--replan] [--mark-applied] [--previous-lens
-  FILE]`; it holds the ingest lock; exit codes as clause 10 (0 items applied, or a plan
-  written by `--dry-run`, or the baseline marked; 1 infrastructure, preflight, or a wiki that
-  is not whole; 2 usage, or no baseline; 3 nothing to do; 5 items attempted, none applied; 75
-  locked); one `.wiki/runs/reweave-<ts>/result.json` per invocation in clause 12's shape plus
-  `kind: "reweave"`, `trigger`, `items`, `pages_created`, `pages_edited`, `history_notes` and
-  `baseline_advanced` (its `errored[]` may also carry kind `lint`), copied to
-  `.wiki/last-reweave.json`. `ingest-*` results and `last-run.json` are unchanged by it.
+  `reweave --wiki <dir> [--dry-run] [--yes] [--sources] [--replan] [--mark-applied]
+  [--previous-lens FILE]`; it holds the ingest lock. A run applies only the plan an earlier
+  `--dry-run` wrote to `.wiki/reweave/plan.json`, as reviewed (an item set to `skipped` is
+  never applied); `--yes` plans and applies in one run; `--replan`, with `--dry-run` or
+  `--yes`, discards a pending plan. A `plan.json` that does not parse or validate (a status
+  other than pending, applied, failed or skipped; a path outside the wiki), a plan made for
+  another lens or other corrections, or a run with no plan to apply stops with exit 2 and
+  changes nothing; nothing is ever planned in a plan's place without `--replan`. A create item
+  in a job without `_sources/` is refused (its quotes could not be checked; edits that add no
+  quote go on). Exit codes: 0 the plan is applied and recorded (the baseline advanced), a plan
+  written by `--dry-run`, or the baseline marked; 1 infrastructure, preflight, a wiki that is
+  not whole, an engine stop or an interruption (the item in flight is reverted first), or new
+  lint errors since the plan was made (the baseline holds until they are fixed); 2 usage, no
+  baseline, or a plan that cannot be applied; 3 nothing to do; 4 gate-blocked (reserved: not
+  used by reweave today); 5 items attempted, none applied; 6 partial: some items applied,
+  others failed or left pending, the baseline holds; 75 locked. One
+  `.wiki/runs/reweave-<ts>/result.json` per invocation in clause 12's shape plus
+  `kind: "reweave"`, `outcome` (`applied`, `partial`, `failed`, `errored`, `nothing to do`,
+  `planned`, `marked`), `reason` (one sentence; for `errored`, `errored[0].reason`),
+  `warnings[]`, `exit_code`, `trigger`, `plan_id`, `items`, `pages_created`, `pages_edited`,
+  `history_notes`, `baseline_advanced` and `lint` (its `errored[]` may also carry kind `lint`,
+  and an `engine` entry names the step that stopped and why), copied to
+  `.wiki/last-reweave.json`. A caller gates on that file, not on the exit code: the wiki is in
+  line with its lens only when `status` is `final`, `outcome` is `applied`
+  (`baseline_advanced` true) and `failed[]` is empty. `ingest-*` results and `last-run.json`
+  are unchanged by it.
 - Other verbs (`lint`, `migrate`, `schedule`, `supervise`) and unlisted flags —
   promoted when a caller outside this repository uses one.
 - Human-readable stdout and stderr — never promoted; parse `--json` and files.

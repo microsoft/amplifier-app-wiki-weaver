@@ -74,8 +74,11 @@ each part means, so any caller can swap the engine underneath without noticing.
     `.wiki/runs/` so the run record survives the trip; `.wiki/last-reweave.json` is the same
     for `reweave`. `.wiki/reweave/` is what the wiki was last brought in line with (the
     applied lens and corrections) and a plan under review: without it, the next `reweave`
-    stops (exit 2) until `--mark-applied`. `ingest` and `reweave` remove the lock file on
-    every exit.
+    stops (exit 2) until `--mark-applied`. A `reweave` job that may create pages needs
+    `_sources/`: without the sources' text its create items are refused. `ingest` and
+    `reweave` remove the lock file on every exit; `reweave` also reverts the item in flight
+    before it exits, when an error or SIGTERM stops it, so the package it returns carries no
+    half-written item (only a kill that cannot be caught, SIGKILL, can leave one).
     The corpus may carry its own git for page history, but that history does not
     survive Resolve; `init` re-initializes git when `.git` is absent. `.wiki/work/` is a run's
     scratch: on a laptop, scratch left behind means a run died and the next run stops; inside
