@@ -371,22 +371,33 @@ def test_quoted_tool_command_key_and_hash_comment_quotes_still_shell_quote(input
     cmd_qkey = er._dot_escape_prompt(record + " $wiki_dir")
     cmd_hcmt = er._dot_escape_prompt("true # it's fine\n" + record + " $wiki_dir")
     cmd_rparen = er._dot_escape_prompt("(true)# it's fine\n" + record + " $wiki_dir")
+    cmd_escaped_sep = er._dot_escape_prompt(
+        "echo \\)#not_a_comment; " + record + " $wiki_dir"
+    )
+    cmd_dollar_quote_ok = er._dot_escape_prompt(
+        "echo 'foo$' >/dev/null && " + record + " $wiki_dir"
+    )
     template = (
         "digraph custom {\n"
         "start [shape=Mdiamond]\n"
         f'qkey [shape=parallelogram, "tool_command"="{cmd_qkey}"]\n'
         f'ccmt [shape=parallelogram, tool_command /* note */ = /* note */ "{cmd_qkey}"]\n'
+        f'bcmt [shape=parallelogram /* tool */, tool_command="{cmd_qkey}", timeout /* s */ = "900"]\n'
         f'hcmt [shape=parallelogram, tool_command="{cmd_hcmt}"]\n'
         f'rcmt [shape=parallelogram, tool_command="{cmd_rparen}"]\n'
-        "done [shape=Msquare]\n"
-        "start -> qkey -> ccmt -> hcmt -> rcmt -> done\n"
+        f'ecmt [shape=parallelogram, tool_command="{cmd_escaped_sep}"]\n'
+        f'dqok [shape=parallelogram, tool_command="{cmd_dollar_quote_ok}"]\n'
+        'done [shape=Msquare] // was: label="$source_path"\n'
+        "start -> qkey -> ccmt -> bcmt -> hcmt -> rcmt -> ecmt -> dqok -> done\n"
         "}\n"
     )
     override.write_text(template, encoding="utf-8")
 
-    graph = parse_dot(er.build_dot(source, wiki, load_policy(wiki)))
+    dot = er.build_dot(source, wiki, load_policy(wiki))
+    assert '// was: label="$source_path"' in dot
+    graph = parse_dot(dot)
     validate_or_raise(graph)
-    for node_id in ("qkey", "ccmt", "hcmt", "rcmt"):
+    for node_id in ("qkey", "ccmt", "bcmt", "hcmt", "rcmt", "ecmt", "dqok"):
         completed = subprocess.run(
             graph.nodes[node_id].attrs["tool_command"],
             shell=True,
@@ -396,7 +407,7 @@ def test_quoted_tool_command_key_and_hash_comment_quotes_still_shell_quote(input
             text=True,
             timeout=10,
         )
-        assert json.loads(completed.stdout)["args"] == [str(wiki)]
+        assert json.loads(completed.stdout.splitlines()[-1])["args"] == [str(wiki)]
     assert not marker.exists()
 
     # Unquoted ANSI-C $'...' quoting is rejected explicitly when combined with tokens.

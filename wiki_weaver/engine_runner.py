@@ -399,6 +399,7 @@ def _substitute_inner_command(
     quote = ""
     result: list[str] = []
     pos = 0
+    prev_escaped = False
     while pos < len(command):
         char = command[pos]
         token = variable.match(command, pos)
@@ -414,6 +415,7 @@ def _substitute_inner_command(
                     fragment = quote + fragment + quote
             result.append(fragment)
             pos = token.end()
+            prev_escaped = False
             continue
         if char == "\\" and quote != "'":
             escaped_token = variable.match(command, pos + 1)
@@ -423,13 +425,14 @@ def _substitute_inner_command(
                 )
             result.append(command[pos : pos + 2])
             pos += 2
+            prev_escaped = True
             continue
         if not quote and command[pos : pos + 2] == "$'":
             raise ValueError(
                 "Unsupported ANSI-C quoting ($'...') with inner template tokens in "
                 "tool_command: use standard quotes or an external script"
             )
-        if not quote and char == "#" and (
+        if not quote and not prev_escaped and char == "#" and (
             pos == 0 or command[pos - 1] in " \t\n;&|()"
         ):
             newline = command.find("\n", pos)
@@ -438,6 +441,7 @@ def _substitute_inner_command(
                 break
             result.append(command[pos : newline + 1])
             pos = newline + 1
+            prev_escaped = False
             continue
         if char in ("'", '"'):
             if not quote:
@@ -446,6 +450,7 @@ def _substitute_inner_command(
                 quote = ""
         result.append(char)
         pos += 1
+        prev_escaped = False
     return _dot_escape_prompt("".join(result))
 
 
@@ -465,9 +470,9 @@ def _substitute_inner_dot(
     # Consume comments and whole quoted attributes before looking for bare
     # tokens. A prompt can itself contain 'tool_command=\"...\"'; that is data,
     # not a nested shell attribute. Never substitute data into DOT comments.
-    ws_or_comment = r"(?:\s|//[^\n]*|/\*.*?\*/)*"
+    ws_or_comment = r"(?>(?:\s|//[^\n]*|/\*(?:[^*]|\*(?!/))*\*/)*)"
     parts = re.compile(
-        r"(?P<comment>//[^\n]*|/\*.*?\*/)"
+        r"(?P<comment>//[^\n]*|/\*(?:[^*]|\*(?!/))*\*/)"
         rf'|(?:(?:"(?P<qattribute>[^"\\]*)"|(?P<attribute>[A-Za-z_][A-Za-z_0-9.]*)){ws_or_comment}={ws_or_comment})?"(?P<value>(?:\\.|[^"\\])*)"'
         r"|\$[A-Za-z_][A-Za-z_0-9]*",
         re.DOTALL,
