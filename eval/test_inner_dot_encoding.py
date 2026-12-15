@@ -374,6 +374,9 @@ def test_quoted_tool_command_key_and_hash_comment_quotes_still_shell_quote(input
     cmd_escaped_sep = er._dot_escape_prompt(
         "echo \\)#not_a_comment; " + record + " $wiki_dir"
     )
+    cmd_line_cont = er._dot_escape_prompt(
+        "true \\\n# it's a comment\n" + record + " $wiki_dir"
+    )
     cmd_dollar_quote_ok = er._dot_escape_prompt(
         "echo 'foo$' >/dev/null && " + record + " $wiki_dir"
     )
@@ -386,9 +389,10 @@ def test_quoted_tool_command_key_and_hash_comment_quotes_still_shell_quote(input
         f'hcmt [shape=parallelogram, tool_command="{cmd_hcmt}"]\n'
         f'rcmt [shape=parallelogram, tool_command="{cmd_rparen}"]\n'
         f'ecmt [shape=parallelogram, tool_command="{cmd_escaped_sep}"]\n'
+        f'lcmt [shape=parallelogram, tool_command="{cmd_line_cont}"]\n'
         f'dqok [shape=parallelogram, tool_command="{cmd_dollar_quote_ok}"]\n'
-        'done [shape=Msquare] // was: label="$source_path"\n'
-        "start -> qkey -> ccmt -> bcmt -> hcmt -> rcmt -> ecmt -> dqok -> done\n"
+        "done [shape=Msquare]\n"
+        'start -> qkey -> ccmt -> bcmt -> hcmt -> rcmt -> ecmt -> lcmt -> dqok -> done // was: label="$source_path"\n'
         "}\n"
     )
     override.write_text(template, encoding="utf-8")
@@ -397,7 +401,7 @@ def test_quoted_tool_command_key_and_hash_comment_quotes_still_shell_quote(input
     assert '// was: label="$source_path"' in dot
     graph = parse_dot(dot)
     validate_or_raise(graph)
-    for node_id in ("qkey", "ccmt", "bcmt", "hcmt", "rcmt", "ecmt", "dqok"):
+    for node_id in ("qkey", "ccmt", "bcmt", "hcmt", "rcmt", "ecmt", "lcmt", "dqok"):
         completed = subprocess.run(
             graph.nodes[node_id].attrs["tool_command"],
             shell=True,

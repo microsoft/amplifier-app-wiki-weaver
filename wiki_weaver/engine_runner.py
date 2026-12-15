@@ -399,7 +399,7 @@ def _substitute_inner_command(
     quote = ""
     result: list[str] = []
     pos = 0
-    prev_escaped = False
+    at_word_start = True
     while pos < len(command):
         char = command[pos]
         token = variable.match(command, pos)
@@ -415,7 +415,7 @@ def _substitute_inner_command(
                     fragment = quote + fragment + quote
             result.append(fragment)
             pos = token.end()
-            prev_escaped = False
+            at_word_start = False
             continue
         if char == "\\" and quote != "'":
             escaped_token = variable.match(command, pos + 1)
@@ -423,25 +423,26 @@ def _substitute_inner_command(
                 raise ValueError(
                     "Backslash-escaped inner template token in tool_command"
                 )
-            result.append(command[pos : pos + 2])
+            pair = command[pos : pos + 2]
+            result.append(pair)
             pos += 2
-            prev_escaped = True
+            # POSIX sh deletes backslash-newline before tokenization, leaving word state unchanged.
+            if pair != "\\\n":
+                at_word_start = False
             continue
         if not quote and command[pos : pos + 2] == "$'":
             raise ValueError(
                 "Unsupported ANSI-C quoting ($'...') with inner template tokens in "
                 "tool_command: use standard quotes or an external script"
             )
-        if not quote and not prev_escaped and char == "#" and (
-            pos == 0 or command[pos - 1] in " \t\n;&|()"
-        ):
+        if not quote and at_word_start and char == "#":
             newline = command.find("\n", pos)
             if newline == -1:
                 result.append(command[pos:])
                 break
             result.append(command[pos : newline + 1])
             pos = newline + 1
-            prev_escaped = False
+            at_word_start = True
             continue
         if char in ("'", '"'):
             if not quote:
@@ -450,7 +451,7 @@ def _substitute_inner_command(
                 quote = ""
         result.append(char)
         pos += 1
-        prev_escaped = False
+        at_word_start = not quote and char in " \t\n;&|()"
     return _dot_escape_prompt("".join(result))
 
 
