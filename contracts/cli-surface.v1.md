@@ -101,17 +101,18 @@ contract fixes what callers touch so the engine can change freely underneath.
   in a job without `_sources/` is refused (its quotes could not be checked; edits that add no
   quote go on). Exit codes: 0 the plan is applied and recorded (the baseline advanced), a plan
   written by `--dry-run`, or the baseline marked; 1 infrastructure, preflight, a wiki that is
-  not whole, an engine stop or an interruption (the item in flight is reverted first), or new
-  lint errors since the plan was made (the baseline holds until they are fixed); 2 usage, no
-  baseline, or a plan that cannot be applied; 3 nothing to do; 4 gate-blocked (reserved: not
-  used by reweave today); 5 items attempted, none applied; 6 partial: some items applied,
-  others failed or left pending, the baseline holds; 75 locked. One
+  not whole, an engine stop or an interruption (the item in flight is reverted first); 2 usage,
+  no baseline, or a plan that cannot be applied; 3 nothing to do; 4 blocked: new lint errors
+  since the plan was made hold the baseline until they are fixed (a re-run compares against
+  the same findings); 5 items attempted, none applied; 6 partial: some items applied, others
+  failed or left pending, the baseline holds; 75 locked. One
   `.wiki/runs/reweave-<ts>/result.json` per invocation in clause 12's shape plus
-  `kind: "reweave"`, `outcome` (`applied`, `partial`, `failed`, `errored`, `nothing to do`,
-  `planned`, `marked`), `reason` (one sentence; for `errored`, `errored[0].reason`),
-  `warnings[]`, `exit_code`, `trigger`, `plan_id`, `items`, `pages_created`, `pages_edited`,
-  `history_notes`, `baseline_advanced` and `lint` (its `errored[]` may also carry kind `lint`,
-  and an `engine` entry names the step that stopped and why), copied to
+  `kind: "reweave"`, `outcome` (`applied`, `partial`, `failed`, `blocked`, `errored`,
+  `nothing to do`, `planned`, `marked`), `reason` (one sentence; for `errored`,
+  `errored[0].reason`), `warnings[]`, `exit_code`, `trigger`, `plan_id`, `items`,
+  `pages_created`, `pages_edited`, `history_notes`, `baseline_advanced` and `lint` (a lint
+  hold is the run's one `blocked[]` entry, kind `lint`, its `reason` naming the first new
+  error; an `engine` entry in `errored[]` names the step that stopped and why), copied to
   `.wiki/last-reweave.json`. A caller gates on that file, not on the exit code: the wiki is in
   line with its lens only when `status` is `final`, `outcome` is `applied`
   (`baseline_advanced` true) and `failed[]` is empty. `ingest-*` results and `last-run.json`

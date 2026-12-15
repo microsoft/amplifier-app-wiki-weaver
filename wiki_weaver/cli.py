@@ -607,7 +607,8 @@ def cmd_reweave(a: argparse.Namespace) -> int:
 # reweave's verdicts and exit codes. Beyond ingest's: a dry run that wrote a plan, a baseline
 # marked by hand, a plan completed with no item left to run (each a success, 0). `partial` is
 # EXIT_PARTIAL, not ingest's 0: some items applied, others failed or are left, the baseline
-# holds. 0 always means the plan is applied and recorded (or planned, or marked).
+# holds. `blocked` (EXIT_BLOCKED) is the lint gate's hold. 0 always means the plan is applied
+# and recorded (or planned, or marked).
 REWEAVE_EXIT = {
     **rs.EXIT_FOR_VERDICT,
     "partial": rs.EXIT_PARTIAL,
@@ -632,15 +633,18 @@ REWEAVE_OUTCOME = {
 def reweave_verdict(rows: list[dict], errored: list[dict], rec: dict, mode, dry_run: bool) -> str:
     """A reweave run's verdict, from its item rows, its errors, its record (record.json:
     whether the baseline advanced) and what rw_begin decided (`mode`): `errored`; `empty`
-    (nothing to do); `planned` (a dry run); `converged` or `recorded` when the plan is
-    complete and recorded (items run now, or none); else `partial` (items applied, others
-    failed or left) or `failed` (items ran, none applied)."""
+    (nothing to do); `planned` (a dry run); `blocked` when new lint errors since the plan
+    was made hold the baseline; `converged` or `recorded` when the plan is complete and
+    recorded (items run now, or none); else `partial` (items applied, others failed or
+    left) or `failed` (items ran, none applied)."""
     if errored:
         return "errored"
     if mode == "nothing":
         return "empty"
     if dry_run and mode in ("plan", "planned"):
         return "planned"
+    if rec.get("lint_new"):
+        return "blocked"
     if rec.get("baseline_advanced"):
         return "converged" if rows else "recorded"
     if any(r.get("status") == "converged" for r in rows):
@@ -648,6 +652,20 @@ def reweave_verdict(rows: list[dict], errored: list[dict], rec: dict, mode, dry_
     if any(r.get("status") == "failed" for r in rows):
         return "failed"
     return "partial"
+
+
+def _lint_blocked(rec: dict) -> list[dict]:
+    """The lint gate's hold, from record.json, as result.json's one `blocked[]` entry: new
+    lint errors since the plan was made keep the baseline where it was until they are fixed
+    (exit 4; a re-run compares against the same findings)."""
+    if not rec.get("lint_new"):
+        return []
+    n = rec.get("lint_new_count") or len(rec["lint_new"])
+    reason = (
+        f"{n} new lint error(s) since the plan was made hold the baseline until they are "
+        f"fixed: {rec['lint_new'][0]}"
+    )
+    return [{"kind": "lint", "reason": reason}]
 
 
 def _reweave_reason(data: dict) -> str:
@@ -674,6 +692,14 @@ def _reweave_reason(data: dict) -> str:
             "lens.md and its standing corrections"
         )
     failed = "; ".join(f"{f['source']} ({_short(f['reason'], 160)})" for f in data["failed"][:5])
+    if v == "blocked":
+        held = data["blocked"][0]["reason"] if data.get("blocked") else "a gate holds the baseline"
+        return (
+            f"{items.get('applied', 0)} of {items.get('items', 0)} item(s) applied"
+            + (f"; failed: {failed}" if failed else "")
+            + f"; {held}. Fix them (`wiki-weaver lint` lists them), then run `wiki-weaver "
+            "reweave` again"
+        )
     if v == "failed":
         return f"no item applied, failed: {failed}. The baseline holds; run again to retry"
     parts = [f"{items.get('applied', 0)} of {items.get('items', 0)} item(s) applied"]
@@ -703,7 +729,7 @@ def _reweave_warnings(data: dict, rows: list[dict], notes: list[str], more: list
             months = ", ".join(str(m[0]) for m in r["months_not_cited"])
             out.append(f"{sid}: the new page cites nothing from {months}")
     pending = (data.get("items") or {}).get("pending")
-    if pending and data["verdict"] == "partial":
+    if pending and data["verdict"] in ("partial", "blocked"):
         out.append(f"{pending} item(s) left pending (at most 25 run per invocation): run again")
     return out
 
@@ -779,6 +805,7 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
             status=status,
             rows=rows,
             errored=errored,
+            blocked=_lint_blocked(rec),
             extra={
                 "kind": "reweave",
                 "started": started.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -969,16 +996,6 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
             )
         _recover_after(corpus, errored, warnings)
         state["mode"] = (rw.jread(run_dir / "options.json", {}) or {}).get("mode")
-        rec = rw.jread(run_dir / "record.json", {}) or {}
-        if rec.get("lint_new"):
-            n = rec.get("lint_new_count") or len(rec["lint_new"])
-            errored.append(
-                {
-                    "kind": "lint",
-                    "reason": f"{n} new lint error(s) since the plan was made; the baseline holds "
-                    f"until they are fixed: {rec['lint_new'][0]}",
-                }
-            )
         return done()
     except BaseException as exc:
         with contextlib.suppress(ValueError):  # finish the cleanup; the caller restores them

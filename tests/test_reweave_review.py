@@ -241,16 +241,18 @@ def test_c2_a_new_page_quote_must_be_in_source_text(w: Path, monkeypatch):
 
 def test_c2_the_lint_gate_holds_until_the_errors_are_fixed(w: Path):
     """The lint baseline was taken at each run's start, so a plain re-run recorded the
-    baseline over the errors the first run was held for."""
+    baseline over the errors the first run was held for. The hold also exited 1, an
+    infrastructure error's code (I4): it is `blocked`, exit 4."""
     planned(w)
     p = w / "wren-talbot.md"
     p.write_text(p.read_text() + "\nSee [[nowhere-at-all]].\n")
     git(w, "commit", "-qam", "a hand edit after the review")
     code, data, out = run(w)
-    assert code == 1 and data["errored"][0]["kind"] == "lint", out
-    assert data["baseline_advanced"] is False
+    assert (code, data["verdict"], data["outcome"]) == (rs.EXIT_BLOCKED, "blocked", "blocked"), out
+    assert data["blocked"][0]["kind"] == "lint" and data["counts"]["blocked"] == 1, out
+    assert data["errored"] == [] and data["baseline_advanced"] is False
     code, data, out = run(w)  # a plain re-run does not launder it
-    assert code == 1 and data["errored"][0]["kind"] == "lint", out
+    assert (code, data["outcome"], data["blocked"][0]["kind"]) == (4, "blocked", "lint"), out
     assert data["baseline_advanced"] is False and rw.applied_lens(w) == LENS
     p.write_text(p.read_text().replace("\nSee [[nowhere-at-all]].\n", ""))
     git(w, "commit", "-qam", "fixed by hand")
@@ -443,6 +445,18 @@ def test_i4_items_left_pending_make_a_partial_run():
         == "failed"
     )
     assert cli.REWEAVE_EXIT["partial"] == rs.EXIT_PARTIAL != 0
+
+
+def test_i4_each_outcome_has_its_own_exit_code():
+    """Exit 1 meant an infrastructure error and also the lint gate's hold."""
+    verdicts = ("converged", "empty", "partial", "failed", "blocked", "errored")
+    codes = [cli.REWEAVE_EXIT[v] for v in verdicts]
+    assert codes[:2] == [0, 3] and len({*codes, rs.EXIT_USAGE}) == len(codes) + 1
+    assert cli.REWEAVE_EXIT["blocked"] == rs.EXIT_BLOCKED == 4
+    held = {"lint_new": ["p.md: x"], "lint_new_count": 1, "baseline_advanced": False}
+    rows = [{"source": "c1", "status": "converged"}]
+    assert cli.reweave_verdict(rows, [], held, "apply", False) == "blocked"
+    assert cli._lint_blocked(held)[0]["kind"] in rs.BLOCKED_KINDS
 
 
 def test_i5_a_planner_that_gives_no_plan_says_so(w: Path):
