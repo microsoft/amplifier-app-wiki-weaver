@@ -4,12 +4,17 @@ corpus as the working directory. Each prints its routing token (wiki_weaver.step
     rw_begin -> [rw_plan_next -> plan (MODEL) -> rw_plan_take]* -> rw_plan_check
       -> [rw_item_next -> build | edit (MODEL) -> rw_check -> rw_commit | rw_hold]* -> rw_record
 
-The work itself is wiki_weaver.reweave's; these steps journal it, commit it and route.
+The work itself is wiki_weaver.reweave's; these steps journal it, commit it and route. A step
+that stops the run (StepStop, a PlanError, or any other error) says why in the run dir's
+stop.json (note_stop), which the CLI copies into result.json: the engine's logs do not leave
+Resolve.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import os
 import shutil
 import sys
 import time
@@ -29,14 +34,17 @@ from .reweave import (
     FAILED,
     LENS_APPLIED_REL,
     MAX_ITEMS_PER_RUN,
+    NO_REVIEWED_PLAN,
     PENDING,
     PLAN_MD_REL,
     PLAN_REL,
+    PLAN_VERSION,
     PLANNERS,
     RUNNABLE,
     UNDATED,
     Ctx,
     SourceDates,
+    StepStop,
     _short,
     append_log,
     applied_lens,
@@ -50,6 +58,8 @@ from .reweave import (
     current_corrections,
     detect_all,
     edit_hits,
+    free_note_name,
+    gate_lint,
     gather_material,
     index_entry,
     insert_index_line,
@@ -58,10 +68,10 @@ from .reweave import (
     load_plan,
     log_entry,
     months_not_cited,
+    no_source_text,
     now_iso,
     plan_complete,
     plan_counts,
-    plan_matches,
     plan_note_name,
     planner_named,
     read_edits,
@@ -74,19 +84,31 @@ from .reweave import (
     save_plan,
     sha256_text,
     skipped_line,
+    source_text_counts,
     split_keeps,
+    stale_message,
+    stale_reasons,
     take_items,
     take_stray,
     today,
     unaddressed_findings,
     unaddressed_lines,
-    verified_quotes,
     verify,
     write_state,
 )
 from .sources import read_text, split_frontmatter
 
 W = Path(".")
+STOP = "stop.json"  # in the run dir: the step that stopped the run, and why
+
+
+def note_stop(args: tuple, step: str, reason: str) -> None:
+    """Record in the run dir why ``step`` stopped the run, for result.json's errored[]. A
+    step's first argument is the run dir (else RUN_DIR)."""
+    run_dir = args[0] if args and args[0] else os.environ.get("RUN_DIR", "")
+    if run_dir and Path(run_dir).is_dir():
+        with contextlib.suppress(OSError):
+            jwrite(Path(run_dir) / STOP, {"step": step, "reason": reason[:2000]})
 
 
 def _opts(run_dir: str) -> dict:
@@ -105,58 +127,64 @@ def _find(plan: dict, item_id: str) -> dict:
     return next(i for i in plan["items"] if i["id"] == item_id)
 
 
+def _plan() -> dict:
+    """The pending plan, which the step needs (a PlanError stops the run)."""
+    plan = load_plan(W)
+    if plan is None:
+        raise StepStop(f"{PLAN_REL} is missing")
+    return plan
+
+
 def _row(run_dir: str, row: dict) -> None:
     st.jappend(Path(run_dir) / "changes.jsonl", row)
 
 
-def step_begin(run_dir: str, dry_run: str, sources: str, previous_lens: str) -> str:
-    """Decide what this run does: `plan` (no pending plan, or a stale one with nothing done,
-    which goes), `apply` (a pending plan as reviewed, or a stale one to finish first),
-    `planned` (a dry run with a plan already pending: plan.md is refreshed), or `nothing`.
-    Saves the run's options and the decision; before applying, the lint findings to compare
-    against at the end."""
+def step_begin(run_dir: str, dry_run: str, sources: str, previous_lens: str, yes: str = "0") -> str:
+    """Decide what this run does: `apply` (the pending plan, as reviewed), `planned` (a dry
+    run with a plan pending: plan.md is refreshed), `plan` (no plan pending: a dry run, or a
+    run told with --yes to plan and apply in one go), or `nothing`. A plan.json that does not
+    load or is stale, or a run that would apply a plan nobody reviewed, stops the run (the
+    CLI refuses these before the engine starts; this holds when the graph runs without it)."""
     run = Path(run_dir)
     prev = None
     if previous_lens and previous_lens != "-":
         prev = read_text(Path(previous_lens))
-    opts = {"dry_run": dry_run == "1", "sources": sources == "1", "previous_lens": prev}
+    opts = {
+        "dry_run": dry_run == "1",
+        "sources": sources == "1",
+        "previous_lens": prev,
+        "yes": yes == "1",
+    }
+    jwrite(run / "options.json", opts)
     opts["mode"] = _begin(run, opts)
     jwrite(run / "options.json", opts)
     return opts["mode"]
 
 
 def _begin(run: Path, opts: dict) -> str:
-    jwrite(run / "options.json", opts)
-    plan = load_plan(W)
+    plan = load_plan(W)  # a PlanError stops the run
     if plan is not None:
-        done = any(i.get("status") == APPLIED for i in plan["items"])
-        if plan_matches(W, plan) or done:
-            if opts["dry_run"]:
-                atomic_write_text(W / PLAN_MD_REL, render_plan_md(plan, _pending_note(plan)), 0o644)
-                st.commit_paths([PLAN_MD_REL], "reweave: plan status")
-                return "planned"
-            _revive_duplicates(plan)
-            jwrite(run / "lint-before.json", ck.lint_errors(W)[0])
-            return "apply"
-        print(
-            "reweave: the pending plan was made for another lens; planning again", file=sys.stderr
-        )
-        (W / PLAN_REL).unlink()
-        st.commit_paths([PLAN_REL], "reweave: discard a stale plan (nothing of it was applied)")
+        stale = stale_reasons(W, plan)
+        if stale:
+            raise StepStop(stale_message(plan, stale))
+        if opts["dry_run"]:
+            note = "Pending: made for the lens and corrections as they are now."
+            st.journal_open("reweave-plan", None, None, [PLAN_MD_REL])
+            atomic_write_text(W / PLAN_MD_REL, render_plan_md(plan, note), 0o644)
+            st.commit_paths([PLAN_MD_REL], "reweave: plan status")
+            st.journal_committed()
+            st.clear_work()
+            return "planned"
+        _revive_duplicates(plan)
+        return "apply"
     if not detect_all(W, opts["previous_lens"]):
         return "nothing"
+    if not opts["dry_run"] and not opts["yes"]:
+        raise StepStop(NO_REVIEWED_PLAN)
     # planning leaves scratch in .wiki/work/; a journal lets a dead run's be cleared
     st.journal_open("reweave-plan", None, None, [PLAN_REL, PLAN_MD_REL])
     jwrite(run / "planning.json", {"done": [], "items": [], "no_change": [], "retries": {}})
-    if not opts["dry_run"]:
-        jwrite(run / "lint-before.json", ck.lint_errors(W)[0])
     return "plan"
-
-
-def _pending_note(plan: dict) -> str:
-    if plan_matches(W, plan):
-        return "Pending: made for the lens and corrections as they are now."
-    return "Pending: made for an earlier lens; the next run finishes it, then plans the rest."
 
 
 def _revive_duplicates(plan: dict) -> None:
@@ -173,8 +201,11 @@ def _revive_duplicates(plan: dict) -> None:
             item.update(id=f"c{n}", status=PENDING, attempts=0)
             plan["items"].insert(n - 1, item)
             plan["dropped"].remove(d)
+    st.journal_open("reweave-plan", None, None, [PLAN_REL])
     save_plan(W, plan)
     st.commit_paths([PLAN_REL], "reweave: keep items marked duplicate_ok")
+    st.journal_committed()
+    st.clear_work()
 
 
 def step_plan_next(run_dir: str) -> str:
@@ -190,7 +221,9 @@ def step_plan_next(run_dir: str) -> str:
         work = wiki_work(W)
         work.mkdir(parents=True, exist_ok=True)
         (work / "plan_items.json").unlink(missing_ok=True)
-        (work / "plan_input.md").write_text(render_plan_input(p, mine, Ctx.load(W)))
+        (work / "plan_input.md").write_text(
+            render_plan_input(p, mine, Ctx.load(W)), encoding="utf-8"
+        )
         planning["current"] = p.name
         jwrite(run / "planning.json", planning)
         print(
@@ -202,7 +235,8 @@ def step_plan_next(run_dir: str) -> str:
 
 def step_plan_take(run_dir: str) -> str:
     """Take the plan model's plan_items.json for the planner in flight: `next`, or `retry`
-    (once, with what was wrong) when it is missing or not the plan's form."""
+    (once, with what was wrong) when it is missing or not the plan's form; a second unusable
+    answer stops the run."""
     run = Path(run_dir)
     planning = jread(run / "planning.json", {})
     p = planner_named(planning["current"])
@@ -218,11 +252,10 @@ def step_plan_take(run_dir: str) -> str:
     if problem:
         tries = planning["retries"].get(p.name, 0)
         if tries >= 1:
-            print(f"reweave: {p.name} planner: {problem}; stopping", file=sys.stderr)
-            sys.exit(1)
+            raise StepStop(f"the {p.name} planner gave no usable plan twice: {problem}")
         planning["retries"][p.name] = tries + 1
         jwrite(run / "planning.json", planning)
-        with (wiki_work(W) / "plan_input.md").open("a") as f:
+        with (wiki_work(W) / "plan_input.md").open("a", encoding="utf-8") as f:
             f.write(f"\n\n# Your previous answer was not usable\n\n{problem}. Write it again.\n")
         return "retry"
     planning["items"] += items
@@ -235,7 +268,9 @@ def step_plan_take(run_dir: str) -> str:
 
 def step_plan_check(run_dir: str) -> str:
     """Check every proposed item, write .wiki/reweave/plan.json and plan.md and commit them.
-    `planned` on a dry run; else `apply`, or `record` when there is nothing to run."""
+    The plan keeps the lint findings the wiki has now (`lint_baseline`): the run that
+    completes it is held to those, however many runs that takes. `planned` on a dry run;
+    else `apply`, or `record` when there is nothing to run."""
     run = Path(run_dir)
     opts = _opts(run_dir)
     planning = jread(run / "planning.json", {})
@@ -258,7 +293,7 @@ def step_plan_check(run_dir: str) -> str:
     if old is None:
         old = applied_lens(W)
     plan = {
-        "version": 1,
+        "version": PLAN_VERSION,
         "plan_id": run.name,
         "made": now_iso(),
         "lens_sha256": sha256_text(ctx.lens),
@@ -273,10 +308,20 @@ def step_plan_check(run_dir: str) -> str:
         "dropped": dropped,
         "no_change": no_change,
         "generated": {},
+        "notes": [],
+        "lint_baseline": gate_lint(W),
     }
+    note = "Planned; nothing applied yet."
+    creates = [i["id"] for i in items if i["kind"] == "create"]
+    have, known = source_text_counts(W)
+    if creates and not have:
+        note += (
+            f" This job carries no source text ({no_source_text(have, known)}): the create "
+            f"items ({', '.join(creates)}) are refused when the plan is applied."
+        )
     st.journal_open("reweave-plan", None, None, [PLAN_REL, PLAN_MD_REL])
     save_plan(W, plan)
-    atomic_write_text(W / PLAN_MD_REL, render_plan_md(plan, "Planned; nothing applied yet."), 0o644)
+    atomic_write_text(W / PLAN_MD_REL, render_plan_md(plan, note), 0o644)
     st.commit_paths([PLAN_REL, PLAN_MD_REL], f"reweave: plan {plan['plan_id']}")
     st.journal_committed()
     st.clear_work()
@@ -292,22 +337,63 @@ def step_item_next(run_dir: str) -> str:
     """Open the next runnable item (creates first; at most MAX_ITEMS_PER_RUN a run): journal
     its paths, copy its pages to .wiki/work/before/, gather its material and write
     .wiki/work/item.md. `create` or `edit` for the model, `direct` when no model call is
-    needed (a history note only, or nothing left to change), `done` when none is left."""
+    needed (a history note only, or nothing left to change), `done` when none is left. A
+    create in a job without source text is refused (failed) on the spot: its quotes could
+    not be checked."""
     run = Path(run_dir)
-    plan = load_plan(W)
+    plan = _plan()
     log = jread(run / "items.json", {"attempted": []})
-    if plan is None or len(log["attempted"]) >= MAX_ITEMS_PER_RUN:
-        return "done"
-    todo = [i for i in plan["items"] if i["status"] in RUNNABLE and i["id"] not in log["attempted"]]
-    todo.sort(key=lambda i: i["kind"] != "create")
-    if not todo:
-        return "done"
-    item = todo[0]
-    log["attempted"].append(item["id"])
-    jwrite(run / "items.json", log)
+    while True:
+        if len(log["attempted"]) >= MAX_ITEMS_PER_RUN:
+            return "done"
+        todo = [
+            i for i in plan["items"] if i["status"] in RUNNABLE and i["id"] not in log["attempted"]
+        ]
+        todo.sort(key=lambda i: i["kind"] != "create")
+        if not todo:
+            return "done"
+        item = todo[0]
+        log["attempted"].append(item["id"])
+        jwrite(run / "items.json", log)
+        if item["kind"] == "create":
+            have, known = source_text_counts(W)
+            if not have:
+                _refuse(run_dir, plan, item, no_source_text(have, known))
+                continue
+        return _open_item(run_dir, plan, item)
+
+
+def _refuse(run_dir: str, plan: dict, item: dict, reason: str) -> None:
+    """Mark ``item`` failed for ``reason`` before any model call; the other items go on."""
+    item.update(status=FAILED, reason=reason, findings=[reason], failed_run=Path(run_dir).name)
+    st.clear_work()
+    st.journal_open("reweave", None, None, [PLAN_REL])
+    save_plan(W, plan)
+    st.commit_paths([PLAN_REL], f"reweave: {item['id']} refused: no source text")
+    st.journal_committed()
+    st.clear_work()
+    _row(
+        run_dir,
+        {
+            "source": item["id"],
+            "status": "failed",
+            "reason": reason,
+            "failure_kind": lg.KIND_CHECKS,
+            "errors": [reason],
+            "kind": item["kind"],
+            "trigger": item["trigger"],
+            "pages_touched": [],
+            "model_calls": 0,
+            "attempts": 0,
+            "wall_seconds": 0.0,
+        },
+    )
+    print(f"reweave: {item['id']}: refused: {reason}", file=sys.stderr)
+
+
+def _open_item(run_dir: str, plan: dict, item: dict) -> str:
     st.clear_work()
     work = wiki_work(W)
-    (work / "before").mkdir(parents=True)
     ctx = Ctx.load(W)
     opts = _opts(run_dir)
     cur = {
@@ -320,14 +406,19 @@ def step_item_next(run_dir: str) -> str:
     }
     if item["kind"] == "create":
         paths = [f"{item['slug']}.md", "index.md", "log.md", PLAN_REL]
+        # the journal first: scratch no journal names would stop the next run's recovery
         st.journal_open("reweave", None, None, paths)
+        (work / "before").mkdir(parents=True, exist_ok=True)
         rxs = compile_patterns(item["patterns"])
         mat = gather_material(W, rxs, bool(opts.get("sources")))
-        (work / "material.txt").write_text(mat.text)
+        (work / "material.txt").write_text(mat.text, encoding="utf-8")
         (work / "sid-map.tsv").write_text(
-            "".join(f"s{k}\t{v}\n" for k, v in sorted(lg.known_sources(W).items()))
+            "".join(f"s{k}\t{v}\n" for k, v in sorted(lg.known_sources(W).items())),
+            encoding="utf-8",
         )
-        (work / "item.md").write_text(render_create_item(W, plan, item, ctx, mat, opts))
+        (work / "item.md").write_text(
+            render_create_item(W, plan, item, ctx, mat, opts), encoding="utf-8"
+        )
         # the breadth check weighs the page's citations against these
         cur.update(paths=paths, model_calls=1, material_cited=mat.cited)
         _save_cur(cur)
@@ -341,24 +432,20 @@ def step_item_next(run_dir: str) -> str:
         )
         return "create"
     pages = list(item.get("part_pages") or [])
-    paths = [
-        *pages,
-        "log.md",
-        PLAN_REL,
-        APPLIED_REL,
-        f"lens/corrections/{plan_note_name(plan, item)}",
-    ]
+    note = free_note_name(W, plan_note_name(plan, item))  # never a correction already there
+    paths = [*pages, "log.md", PLAN_REL, APPLIED_REL, f"lens/corrections/{note}"]
     st.journal_open("reweave", None, None, paths)
+    (work / "before").mkdir(parents=True, exist_ok=True)
     for p in pages:
-        if (W / p).is_file():
+        if (W / p).is_file() and not (W / p).is_symlink():
             shutil.copy2(W / p, work / "before" / p)
     hits = edit_hits(W, compile_patterns(item["patterns"]), ctx, pages) if pages else {}
-    cur.update(paths=paths)
+    cur.update(paths=paths, note=note)
     if not hits:
         cur.update(stage="direct", result={"pages": [], "applied": 0, "rejected": 0})
         _save_cur(cur)
         return "direct"
-    (work / "item.md").write_text(render_edit_item(plan, item, hits))
+    (work / "item.md").write_text(render_edit_item(plan, item, hits), encoding="utf-8")
     cur.update(model_calls=1)
     _save_cur(cur)
     print(f"reweave: {item['id']}: edit {len(hits)} pages", file=sys.stderr)
@@ -373,7 +460,7 @@ def step_check(run_dir: str) -> str:
     editor neither replaced nor kept, and a new page that cites nothing from months holding a
     large share of its material."""
     cur = _cur()
-    plan = load_plan(W)
+    plan = _plan()
     item = _find(plan, cur["id"])
     cur["attempts"] += 1
     cur["stage"] = "checks"
@@ -382,7 +469,6 @@ def step_check(run_dir: str) -> str:
     findings = take_stray(W, item)
     ctx = Ctx.load(W)
     known = lg.known_sources(W)
-    verified = verified_quotes(W)
     written: list[str] = []
     result: dict = {}
     soft: list[str] = []  # back once, then reported
@@ -409,7 +495,7 @@ def step_check(run_dir: str) -> str:
         if problem:
             findings.append(problem)
         else:
-            edits, keeps = split_keeps(entries)
+            edits, keeps = split_keeps(entries or [])
             applied, rejected, written = apply_edits(W, item, edits, known)
             left, kept = unaddressed_lines(W, item, keeps)
             result = {
@@ -433,7 +519,7 @@ def step_check(run_dir: str) -> str:
             ]
             soft += unaddressed_findings(left)
     if written and not findings:
-        findings += verify(W, item, written, ctx, verified)
+        findings += verify(W, item, written, ctx)
     if first:
         findings += soft
     if not findings:
@@ -441,7 +527,7 @@ def step_check(run_dir: str) -> str:
         _save_cur(cur)
         return "pass"
     st._revert_writes(owned)
-    with (wiki_work(W) / "findings.md").open("a") as f:
+    with (wiki_work(W) / "findings.md").open("a", encoding="utf-8") as f:
         f.write(
             f"\n## Findings after attempt {cur['attempts']}\n"
             + "".join(f"- {x}\n" for x in findings)
@@ -460,7 +546,7 @@ def step_commit(run_dir: str) -> str:
     lens edit that matched history/, the log entry and the plan, in one commit."""
     run = Path(run_dir)
     cur = _cur()
-    plan = load_plan(W)
+    plan = _plan()
     item = _find(plan, cur["id"])
     res = dict(cur.get("result") or {})
     pages = list(res.get("pages") or [])
@@ -477,16 +563,15 @@ def step_commit(run_dir: str) -> str:
         and item.get("planner") == "lens"
         and not any(i.get("note_for") == base for i in plan.get("notes", []))
     ):
-        note = plan_note_name(plan, item)
+        note = cur.get("note") or free_note_name(W, plan_note_name(plan, item))
+        if (W / "lens" / "corrections" / note).exists():
+            raise StepStop(f"lens/corrections/{note} exists: a history note never replaces it")
         paths += [f"lens/corrections/{note}", APPLIED_REL]
     st.journal_update(paths=paths)
     if item["kind"] == "create":
         name = pages[0]
-        summary = (
-            (wiki_work(W) / "index_line.txt").read_text()
-            if (wiki_work(W) / "index_line.txt").is_file()
-            else ""
-        )
+        line = wiki_work(W) / "index_line.txt"
+        summary = line.read_text(encoding="utf-8") if line.is_file() else ""
         idx = W / "index.md"
         entry = index_entry(W, name, read_text(W / name), summary)
         group = page_type_for(ctx.types, item["type"]).name.capitalize()
@@ -567,7 +652,7 @@ def step_hold(run_dir: str) -> str:
     """The item failed twice, or its model step failed: its writes go back to HEAD, and
     plan.json marks it `failed` with the findings. The other items go on."""
     cur = _cur()
-    plan = load_plan(W)
+    plan = _plan()
     item = _find(plan, cur["id"])
     if cur.get("stage") == "checks" and cur.get("findings"):
         f = cur["findings"]
@@ -620,25 +705,31 @@ def model_failure(run_dir: Path, node: str) -> tuple[str, str]:
 
 
 def step_record(run_dir: str) -> str:
-    """After the items: lint against the run's start. With no new lint error and every item
-    applied or skipped, the plan's lens and corrections are recorded as applied and plan.json
-    goes; otherwise plan.md shows what is left, and the baseline holds."""
+    """After the items: lint against the plan's baseline (plan.json `lint_baseline`, taken
+    when the plan was made, never this run's start, so a re-run cannot launder what an
+    earlier run of the plan left). With no new lint error and every item applied or skipped,
+    the plan's lens and corrections are recorded as applied and plan.json goes; otherwise
+    plan.md shows what is left, and the baseline holds."""
     run = Path(run_dir)
     plan = load_plan(W)
-    before = jread(run / "lint-before.json", []) or []
-    after = ck.lint_errors(W)[0]
+    if plan is None:
+        rec = {"lint_before": 0, "lint_after": 0, "lint_new": [], "baseline_advanced": False}
+        jwrite(run / "record.json", rec)
+        return "done"
+    before = plan["lint_baseline"]
+    after = gate_lint(W)
     new = sorted((Counter(after) - Counter(before)).elements())
+    complete = plan_complete(plan)
     rec = {
         "lint_before": len(before),
         "lint_after": len(after),
         "lint_new": new[:50],
+        "lint_new_count": len(new),
         "baseline_advanced": False,
+        "plan_id": plan["plan_id"],
+        "complete": complete,
+        "counts": plan_counts(plan),
     }
-    if plan is None:
-        jwrite(run / "record.json", rec)
-        return "done"
-    complete = plan_complete(plan)
-    rec.update(plan_id=plan["plan_id"], complete=complete, counts=plan_counts(plan))
     items_log = jread(run / "items.json", {})
     if complete and not new:
         paths = [APPLIED_REL, PLAN_REL, PLAN_MD_REL, LENS_APPLIED_REL]
@@ -658,7 +749,8 @@ def step_record(run_dir: str) -> str:
         rec["baseline_advanced"] = True
     else:
         why = (
-            f"{len(new)} new lint error(s): the baseline holds."
+            f"{len(new)} new lint error(s) since the plan was made ({_short(new[0], 200)}): the "
+            "baseline holds until they are fixed; a re-run compares against the same findings."
             if new
             else "Items are left; run again to retry the failed and pending ones."
         )

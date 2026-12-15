@@ -14,6 +14,8 @@ the corpus and writes what its box node writes; WW_FAKE_MODE (comma-separated) c
     keep-kettle      the editor keeps the kettle page's matching line instead of editing it
     wide-on-retry    sent back for months it does not cite, the builder adds the February
                      soil walk (tests/rwfix.py add_soil_walk)
+    rewrite-other    the editor also rewrites a line no pattern matches and adds an uncited
+                     line after the one it fixes (the guards skip both)
 """
 
 from __future__ import annotations
@@ -162,5 +164,22 @@ def edit(c: Path) -> bool:
     if edits and ("guard-always" in mode or ("guard-once" in mode and not retry)):
         # " the " occurs more than once on every fixture page: the guards skip it
         edits.append({"page": edits[0]["page"], "old": " the ", "new": " a ", "why": "too broad"})
+    orchard = "source-2031-03-02-orchard-sync.md"
+    if "rewrite-other" in mode and any(e.get("page") == orchard for e in edits):
+        survey = '[s1: "I will draft the pear row soil survey"].'
+        edits += [
+            {
+                "page": orchard,
+                "old": "Wren Talbot set the rollout for Friday",
+                "new": "Wren Talbot cancelled the rollout and left the team",
+                "why": "not asked for",
+            },
+            {
+                "page": orchard,
+                "old": survey,
+                "new": survey + "\nThe orchard project was cancelled in March.",
+                "why": "not asked for",
+            },
+        ]
     (work / "edits.json").write_text(json.dumps(edits))
     return True

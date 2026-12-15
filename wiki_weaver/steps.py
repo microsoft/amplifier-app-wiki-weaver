@@ -224,7 +224,17 @@ def _validate(j) -> dict:
     if not isinstance(paths, list):
         raise JournalError("paths is not a list")
     bad = [p for p in paths if not _inside(p)]
-    if bad:
+    if bad and str(j["op"]).startswith("reweave"):
+        # reweave journals paths from a plan a person may edit; an earlier wiki-weaver took
+        # them unchecked. A path outside the corpus is never ours to touch (and git cannot
+        # restore it), so recovery reverts the rest and says so, rather than stopping every
+        # later run until someone deletes .wiki/work/ by hand.
+        print(
+            f"recover: the journal names paths outside the corpus, left alone: {bad!r}",
+            file=sys.stderr,
+        )
+        j["paths"] = [p for p in paths if p not in bad]
+    elif bad:
         raise JournalError(f"paths outside the corpus: {bad!r}")
     return j
 
@@ -281,8 +291,20 @@ def journal_close() -> None:
 
 def clear_work() -> None:
     """A finished operation leaves no scratch: anything in .wiki/work/ at the start of a
-    run means a run died, and recovery decides what to do with it."""
-    shutil.rmtree(wiki_work(WIKI), ignore_errors=True)
+    run means a run died, and recovery decides what to do with it. The journal goes last,
+    so a run killed while clearing leaves scratch its journal still names (recovery can
+    finish the job), never scratch with no journal (which recovery refuses to touch)."""
+    work = wiki_work(WIKI)
+    if not work.is_dir():
+        return
+    for p in work.iterdir():
+        if p.name == JOURNAL:
+            continue
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            p.unlink(missing_ok=True)
+    shutil.rmtree(work, ignore_errors=True)
 
 
 def owned_paths() -> set[str]:
@@ -1572,10 +1594,26 @@ REWEAVE_STEPS = (
 
 
 def _reweave_step(name: str):
-    def run(*args: str) -> str:
-        from . import reweave_steps
+    """A reweave step that, when it stops the run, says why in the run dir (stop.json, which
+    the CLI copies into result.json's errored[]: the engine's logs do not leave Resolve). A
+    StepStop or PlanError is a refusal with a reason, not a crash: its message, and exit 1."""
 
-        return reweave_steps.STEPS[name](*args)
+    def run(*args: str) -> str:
+        from . import reweave, reweave_steps
+
+        try:
+            return reweave_steps.STEPS[name](*args)
+        except (reweave.StepStop, reweave.PlanError) as e:
+            reweave_steps.note_stop(args, name, str(e))
+            print(f"reweave: {name}: {e}", file=sys.stderr)
+            sys.exit(1)
+        except SystemExit as e:
+            if e.code not in (0, None):
+                reweave_steps.note_stop(args, name, f"exited {e.code}")
+            raise
+        except BaseException as e:
+            reweave_steps.note_stop(args, name, f"{type(e).__name__}: {e}")
+            raise
 
     run.__name__ = name
     return run
@@ -1583,7 +1621,8 @@ def _reweave_step(name: str):
 
 STEPS.update({name: _reweave_step(name) for name in REWEAVE_STEPS})
 STEP_ENV.update(
-    {name: ("RUN_DIR", "DRY_RUN", "SOURCES", "PREVIOUS_LENS") if name == "rw_begin" else ("RUN_DIR",)
+    {name: ("RUN_DIR", "DRY_RUN", "SOURCES", "PREVIOUS_LENS", "YES") if name == "rw_begin"
+     else ("RUN_DIR",)
      for name in REWEAVE_STEPS}
 )  # fmt: skip
 

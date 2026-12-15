@@ -1,0 +1,537 @@
+"""The code review of `wiki-weaver reweave` (assessment/reweave-acceptance/CODE-REVIEW.md, 2026-12-10):
+one test or more per Critical and Important finding. Run-level findings go end to end through the
+CLI, with the fake engine (tests/graphwalk.py) and fake models (tests/fake_models.py) over the
+tests/rwfix.py wiki; the rest call the function that holds the rule."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from rwfix import (
+    KETTLE,
+    LENS,
+    LENS_NEW,
+    ORCHARD,
+    Q_SURVEY,
+    TEAM_NEW,
+    fake_engine,
+    git,
+    make_wiki,
+    ww,
+)
+
+from wiki_weaver import cli
+from wiki_weaver import result as rs
+from wiki_weaver import reweave as rw
+
+ORCHARD_PAGE = "source-2031-03-02-orchard-sync.md"
+KETTLE_PAGE = "source-2031-03-04-kettle-planning.md"
+
+
+@pytest.fixture
+def w(tmp_path: Path) -> Path:
+    return make_wiki(tmp_path)
+
+
+def run(w: Path, *args: str, mode: str = "", env: dict | None = None) -> tuple[int, dict, str]:
+    r = ww("reweave", "--wiki", str(w), *args, env={**fake_engine(w.parent, mode), **(env or {})})
+    last = w / rw.LAST_REL
+    data = json.loads(last.read_text()) if last.exists() else {}
+    return r.returncode, data, r.stdout + r.stderr
+
+
+def planned(w: Path) -> None:
+    """The baseline, the new lens, and a plan made by a dry run for review."""
+    assert run(w, "--mark-applied")[0] == 0
+    (w / "lens.md").write_text(LENS_NEW)
+    code, data, out = run(w, "--dry-run")
+    assert code == 0 and data["verdict"] == "planned", out
+
+
+def clean(w: Path) -> bool:
+    return not git(w, "status", "--porcelain").strip() and not (w / ".wiki" / "work").exists()
+
+
+# ---------------------------------------------------------------- C1: the review gate
+
+
+def test_c1_a_broken_plan_json_stops_the_run_and_keeps_the_review(w: Path):
+    """The owner skipped c1, then left a trailing comma in plan.json: the run planned afresh
+    and created the skipped page. Now it stops and names the file; nothing is replaced."""
+    planned(w)
+    plan = json.loads((w / rw.PLAN_REL).read_text())
+    plan["items"][0].update(status="skipped", reason="not now")
+    broken = json.dumps(plan, indent=2)[:-2] + ",\n}\n"
+    (w / rw.PLAN_REL).write_text(broken)
+    code, data, out = run(w)
+    assert code == 2, out
+    (e,) = data["errored"]
+    assert e["kind"] == "usage" and rw.PLAN_REL in e["reason"] and "--replan" in e["reason"]
+    assert data["outcome"] == "errored" and data["reason"] == e["reason"]
+    assert data["model_calls"] == 0 and not (w / "pia-lund.md").exists()
+    assert (w / rw.PLAN_REL).read_text() == broken
+
+
+def test_c1_a_stale_plan_stops_a_run_that_would_apply_it(w: Path):
+    """A correction added between the dry run and the apply used to make the run plan again
+    and apply the new plan unreviewed."""
+    planned(w)
+    first = rw.load_plan(w)["plan_id"]
+    (w / "lens" / "corrections" / "silence.md").write_text(
+        "What's wrong: someone did not reply.\nFix: remove it.\nWhy: silence says nothing.\n"
+    )
+    code, data, out = run(w)
+    assert code == 2 and "--replan" in data["errored"][0]["reason"], out
+    assert rw.load_plan(w)["plan_id"] == first and data["model_calls"] == 0
+    assert not (w / "pia-lund.md").exists()
+    code, data, out = run(w, "--dry-run", "--replan")  # plan again, for review
+    assert code == 0 and rw.load_plan(w)["plan_id"] != first, out
+
+
+def test_c1_a_run_applies_only_a_reviewed_plan(w: Path):
+    """Plan and apply in one run was the default: a model-written plan applied unread."""
+    assert run(w, "--mark-applied")[0] == 0
+    (w / "lens.md").write_text(LENS_NEW)
+    code, data, out = run(w)
+    assert code == 2 and "--dry-run" in data["errored"][0]["reason"], out
+    assert data["model_calls"] == 0 and not (w / rw.PLAN_REL).exists()
+    assert run(w, "--replan")[0] == 2  # --replan needs --dry-run (or --yes)
+    code, data, out = run(w, "--yes")  # plan and apply in one run, on purpose
+    assert code == 0 and data["outcome"] == "applied", out
+    assert data["model_calls_by_node"]["plan"] == 1
+
+
+def test_c1_skipped_stays_skipped_and_an_unknown_status_stops(w: Path):
+    planned(w)
+    plan = rw.load_plan(w)
+    plan["items"][0].update(status="skip", reason="a typo for skipped")
+    rw.save_plan(w, plan)
+    code, data, out = run(w)
+    assert code == 2 and "status 'skip'" in data["errored"][0]["reason"], out
+    plan["items"][0]["status"] = "skipped"
+    rw.save_plan(w, plan)
+    code, data, out = run(w)
+    assert code == 0 and data["outcome"] == "applied" and data["baseline_advanced"] is True, out
+    assert not (w / "pia-lund.md").exists()
+    assert "| c1 | create | skipped |" in (w / rw.PLAN_MD_REL).read_text()
+
+
+# ---------------------------------------------------------------- I6: plan paths
+
+
+@pytest.mark.parametrize("field,value", [("slug", "../escaped"), ("part_pages", ["../escaped.md"])])
+def test_i6_a_plan_path_outside_the_wiki_is_refused(w: Path, field: str, value):
+    """A hand-edited slug of ../escaped wrote outside the wiki and bricked recovery."""
+    planned(w)
+    plan = rw.load_plan(w)
+    item = next(i for i in plan["items"] if (field == "slug") == (i["kind"] == "create"))
+    item[field] = value
+    rw.save_plan(w, plan)
+    code, data, out = run(w)
+    assert code == 2 and field in data["errored"][0]["reason"], out
+    assert not (w.parent / "escaped.md").exists() and clean(w)
+    assert run(w, "--dry-run", "--replan")[0] == 0  # nothing is bricked
+    code, data, out = run(w)
+    assert code == 0 and data["outcome"] == "applied", out
+
+
+def test_i6_plan_check_on_load_names_each_problem(w: Path, monkeypatch):
+    monkeypatch.chdir(w)
+    (w / rw.PLAN_REL).parent.mkdir(parents=True, exist_ok=True)
+    (w / rw.PLAN_REL).write_text('{"items": [],}')
+    with pytest.raises(rw.PlanError, match="does not parse"):
+        rw.load_plan(w)
+    plan = {
+        "version": 1,
+        "plan_id": "reweave-x",
+        "made": "2031-03-06 00:00",
+        "lens_sha256": rw.sha256_text(LENS_NEW),
+        "lens_text": LENS_NEW,
+        "corrections": {},
+        "items": [
+            {"id": "c1", "kind": "create", "status": "pending", "planner": "lens",
+             "trigger": "lens.md", "slug": "pia-lund", "title": "Pia [Lund]", "type": "people",
+             "type_key": "person", "fm_type": "person", "because": TEAM_NEW,
+             "patterns": ["Lund"]},
+            {"id": "e1", "base": "../e1", "kind": "edit", "status": "pending",
+             "planner": "corrections", "trigger": "../../etc/passwd", "instruction": "x",
+             "patterns": ["("], "part_pages": ["history/x.md"]},
+        ],
+    }  # fmt: skip
+    rw.save_plan(w, plan)
+    with pytest.raises(rw.PlanError) as e:
+        rw.load_plan(w)
+    msg = str(e.value)
+    for want in (
+        "made",
+        "title",
+        "base",
+        "trigger",
+        "does not compile",
+        "part_pages",
+        "lint baseline",
+    ):
+        assert want in msg, (want, msg)
+
+
+# ---------------------------------------------------------------- C2: no source text
+
+
+def test_c2_without_sources_a_new_page_is_refused_and_edits_go_on(w: Path):
+    """Without _sources/ any quote standing on the wiki passed as verified on a new page."""
+    shutil.rmtree(w / "_sources")
+    git(w, "add", "-A")
+    git(w, "commit", "-qm", "a job without _sources/")
+    planned(w)
+    code, data, out = run(w)
+    assert code == rs.EXIT_PARTIAL and data["outcome"] == "partial", out
+    (failed,) = data["failed"]
+    assert failed["source"] == "c1" and "_sources/" in failed["reason"]
+    assert not (w / "pia-lund.md").exists() and data["model_calls_by_node"]["build"] == 0
+    assert data["pages_edited"] == [ORCHARD_PAGE, KETTLE_PAGE]
+    assert data["baseline_advanced"] is False and rw.applied_lens(w) == LENS
+
+
+def test_c2_a_new_page_quote_must_be_in_source_text(w: Path, monkeypatch):
+    """The relaxed rule is gone: a quote copied from the wiki is checked like any other."""
+    monkeypatch.chdir(w)
+    from wiki_weaver import checks as ck
+
+    text = '---\ntitle: T\ntype: person\nsources:\n  - a.md\nlast_updated: 2031-01-01\n---\n- x [s1: "five words copied from wiki"]\n'
+    assert "not verifiable" in ck.check_citations("p.md", text, {}, None, {1: "a.md"})[0]
+    assert not hasattr(rw, "verified_quotes")
+
+
+def test_c2_the_lint_gate_holds_until_the_errors_are_fixed(w: Path):
+    """The lint baseline was taken at each run's start, so a plain re-run recorded the
+    baseline over the errors the first run was held for."""
+    planned(w)
+    p = w / "wren-talbot.md"
+    p.write_text(p.read_text() + "\nSee [[nowhere-at-all]].\n")
+    git(w, "commit", "-qam", "a hand edit after the review")
+    code, data, out = run(w)
+    assert code == 1 and data["errored"][0]["kind"] == "lint", out
+    assert data["baseline_advanced"] is False
+    code, data, out = run(w)  # a plain re-run does not launder it
+    assert code == 1 and data["errored"][0]["kind"] == "lint", out
+    assert data["baseline_advanced"] is False and rw.applied_lens(w) == LENS
+    p.write_text(p.read_text().replace("\nSee [[nowhere-at-all]].\n", ""))
+    git(w, "commit", "-qam", "fixed by hand")
+    code, data, out = run(w)
+    assert code == 0 and data["outcome"] == "applied" and data["baseline_advanced"] is True, out
+
+
+# ---------------------------------------------------------------- I1: edit scope
+
+
+def test_i1_a_replacement_stays_on_the_lines_its_patterns_match(w: Path, monkeypatch):
+    """The editor rewrote a line no pattern matched (its citation kept, the claim new) and
+    added an uncited line; both were committed."""
+    monkeypatch.chdir(w)
+    item = {"patterns": ["(?i)not on the team list"], "part_pages": [ORCHARD_PAGE]}
+    survey = f"soil survey {Q_SURVEY}."
+    edits = [
+        {"page": ORCHARD_PAGE, "old": " (not on the team list)", "new": ""},
+        {"page": ORCHARD_PAGE, "old": "Wren Talbot set the rollout", "new": "Wren Talbot cancelled the rollout"},
+        {"page": ORCHARD_PAGE, "old": survey, "new": survey + "\nThe orchard project was cancelled in March."},
+    ]  # fmt: skip
+    applied, rejected, written = rw.apply_edits(w, item, edits, {1: ORCHARD, 2: KETTLE})
+    assert [a["old"] for a in applied] == [" (not on the team list)"]
+    assert [r["reason"] for r in rejected] == [rw.OFF_MATCHED_LINES, rw.ADDS_UNCITED]
+    text = (w / ORCHARD_PAGE).read_text()
+    assert written == [ORCHARD_PAGE] and "cancelled" not in text
+    assert "not on the team list" not in text and "Wren Talbot set the rollout" in text
+
+
+def test_i1_a_replacement_that_adds_words_leaves_its_lines_cited(w: Path, monkeypatch):
+    monkeypatch.chdir(w)
+    p = w / KETTLE_PAGE
+    p.write_text(p.read_text() + "Pia Lund is not on the team list, the chat says.\n")
+    item = {"patterns": ["(?i)not on the team list"], "part_pages": [KETTLE_PAGE]}
+    line = "Pia Lund is not on the team list, the chat says."
+    edits = [
+        {
+            "page": KETTLE_PAGE,
+            "old": line,
+            "new": "Pia Lund joined the team in March, the chat says.",
+        },
+        {"page": KETTLE_PAGE, "old": " Pia Lund is not on the team list.", "new": ""},
+        {"page": KETTLE_PAGE, "old": " is not on the team list,", "new": ","},
+        {
+            "page": KETTLE_PAGE,
+            "old": "the chat says.",
+            "new": "the chat says. See [[wren-talbot]].",
+        },
+    ]
+    applied, rejected, _ = rw.apply_edits(w, item, edits, {1: ORCHARD, 2: KETTLE})
+    assert [r["reason"] for r in rejected] == [rw.ADDS_UNCITED]
+    assert len(applied) == 3  # a removal, or a link, adds no claim
+    assert "Pia Lund, the chat says. See [[wren-talbot]]." in p.read_text()
+
+
+def test_i1_a_corrections_pages_bound_its_items(w: Path, monkeypatch):
+    """A correction with `Pages: ivo.md` kept an item over every page its pattern matched."""
+    monkeypatch.chdir(w)
+    (w / "lens" / "corrections" / "c.md").write_text(
+        "What's wrong: x\nFix: y\nWhy: z\nPages: ivo.md\n"
+    )
+    trig = rw.detect_all(w)
+    edit = {
+        "kind": "edit",
+        "planner": "corrections",
+        "trigger": "c.md",
+        "instruction": "x",
+        "patterns": ["Ivo"],
+    }
+    raw = [
+        edit,
+        {**edit, "pages": ["wren-talbot.md"]},
+        {**edit, "pages": ["ivo.md", "wren-talbot.md"]},
+    ]
+    items, dropped = rw.check_items(raw, trig, rw.Ctx.load(w))
+    assert [i["part_pages"] for i in items] == [["ivo.md"], ["ivo.md"]]
+    assert len(dropped) == 1 and "Pages:" in dropped[0]["reason"]
+
+
+def test_i1_the_editor_cannot_rewrite_other_lines_or_add_uncited_ones(w: Path):
+    planned(w)
+    code, data, out = run(w, mode="rewrite-other")
+    assert code == 0 and data["outcome"] == "applied", out
+    text = (w / ORCHARD_PAGE).read_text()
+    assert "cancelled" not in text and "Wren Talbot set the rollout for Friday" in text
+    assert "not on the team list" not in text
+    assert "2 skipped by the guards" in (w / "log.md").read_text()
+
+
+# ---------------------------------------------------------------- I2: history notes
+
+
+def test_i2_a_second_history_note_never_overwrites_the_first(w: Path):
+    planned(w)
+    code, data, out = run(w)
+    assert code == 0, out
+    (first,) = data["history_notes"]
+    kept = (w / "lens" / "corrections" / first).read_bytes()
+    # a second lens change the same day: history/ still has the remark, so a second note
+    (w / "lens.md").write_text(LENS_NEW.replace("Gurkaran", "Gurkaran Singh"))
+    assert run(w, "--dry-run")[0] == 0
+    code, data, out = run(w)
+    assert code == 0, out
+    (second,) = data["history_notes"]
+    assert second != first and (w / "lens" / "corrections" / first).read_bytes() == kept
+    assert {first, second} <= set(rw.read_state(w)["corrections"])
+
+
+def test_i2_a_note_takes_a_free_name(w: Path):
+    d = w / "lens" / "corrections"
+    (d / "n.md").write_text("the owner's own correction")
+    (d / "n 2.md").write_text("another")
+    assert rw.free_note_name(w, "n.md") == "n 3.md"
+    assert rw.free_note_name(w, "m.md") == "m.md"
+
+
+# ---------------------------------------------------------------- I3: recover before exit
+
+
+def test_i3_a_run_killed_mid_item_recovers_before_exit_even_without_git(w: Path, tmp_path: Path):
+    """Killed after a page passed its checks and before its commit, a run left the page; with
+    no .git on the round trip the next job committed it as a snapshot."""
+    planned(w)
+    shutil.rmtree(w / ".git")  # as Resolve ships the corpus
+    mark = tmp_path / "paused"
+    env = {
+        **fake_engine(w.parent),
+        "WW_FAKE_PAUSE_AT": "rw_commit",
+        "WW_FAKE_PAUSE_MARK": str(mark),
+    }
+    cmd = [sys.executable, "-m", "wiki_weaver.cli", "reweave", "--wiki", str(w)]
+    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        for _ in range(600):
+            if mark.exists():
+                break
+            time.sleep(0.1)
+        assert mark.exists() and (w / "pia-lund.md").exists()  # placed, not committed
+        proc.send_signal(signal.SIGTERM)
+        out, err = proc.communicate(timeout=120)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert proc.returncode == 1, err
+    data = json.loads((w / rw.LAST_REL).read_text())
+    assert data["status"] == "final" and data["errored"][0]["kind"] == "interrupted"
+    assert not (w / "pia-lund.md").exists() and clean(w)
+    shutil.rmtree(w / ".git")  # the round trip drops it again
+    code, data, out = run(w)
+    assert code == 0 and data["outcome"] == "applied", out
+    assert data["pages_created"] == ["pia-lund.md"]
+
+
+def test_i3_i5_an_engine_that_stops_mid_item_is_recovered_and_says_why(w: Path):
+    planned(w)
+    code, data, out = run(w, env={"WW_FAKE_FAIL_AT": "rw_commit"})
+    assert code == 1, out
+    (e,) = data["errored"]
+    assert e["kind"] == "engine" and "rw_commit" in e["reason"]
+    assert not (w / "pia-lund.md").exists() and clean(w)
+
+
+# ---------------------------------------------------------------- I4 and I5: the result
+
+
+def test_i4_exit_codes_say_applied_partial_failed_or_nothing(w: Path):
+    planned(w)
+    code, data, out = run(w, mode="bad-build")
+    assert (code, data["verdict"], data["outcome"]) == (rs.EXIT_PARTIAL, "partial", "partial"), out
+    assert data["baseline_advanced"] is False and [f["source"] for f in data["failed"]] == ["c1"]
+    assert "c1" in data["reason"] and '"outcome": "partial"' in out
+    code, data, out = run(w, mode="bad-build")  # the retry fails again: none applied
+    assert (code, data["outcome"]) == (rs.EXIT_FAILED, "failed"), out
+    code, data, out = run(w)
+    assert (code, data["outcome"], data["baseline_advanced"]) == (0, "applied", True), out
+    code, data, out = run(w)
+    assert (code, data["verdict"], data["outcome"]) == (3, "empty", "nothing to do"), out
+
+
+def test_i4_items_left_pending_make_a_partial_run():
+    """More than 25 items: the rest stay pending, which was `converged` and exit 0."""
+    rows = [{"source": "c1", "status": "converged"}]
+    left = {"baseline_advanced": False, "complete": False}
+    assert cli.reweave_verdict(rows, [], left, "apply", False) == "partial"
+    done = {"baseline_advanced": True, "complete": True}
+    assert cli.reweave_verdict(rows, [], done, "apply", False) == "converged"
+    assert cli.reweave_verdict([], [], done, "apply", False) == "recorded"
+    assert (
+        cli.reweave_verdict([{"source": "c1", "status": "failed"}], [], left, "apply", False)
+        == "failed"
+    )
+    assert cli.REWEAVE_EXIT["partial"] == rs.EXIT_PARTIAL != 0
+
+
+def test_i5_a_planner_that_gives_no_plan_says_so(w: Path):
+    assert run(w, "--mark-applied")[0] == 0
+    (w / "lens.md").write_text(LENS_NEW)
+    code, data, out = run(w, "--dry-run", mode="planner-junk")
+    assert code == 1, out
+    reason = data["errored"][0]["reason"]
+    assert "rw_plan_take" in reason and "no usable plan" in reason and "plan_items.json" in reason
+    assert data["outcome"] == "errored" and data["reason"] == reason
+
+
+# ---------------------------------------------------------------- minor
+
+
+def test_m2_a_title_with_brackets_cannot_break_the_index(w: Path, monkeypatch):
+    monkeypatch.chdir(w)
+    (w / "lens.md").write_text(LENS_NEW)
+    item = {
+        "kind": "create",
+        "planner": "lens",
+        "trigger": "lens.md",
+        "slug": "pia-lund",
+        "type": "people",
+        "title": "Pia Lund [soil]",
+        "because": TEAM_NEW,
+        "patterns": ["Lund"],
+    }
+    trig = [rw.Trigger("lens", "lens.md", "x", "lens.md changed")]
+    (kept,), _ = rw.check_items([item], trig, rw.Ctx.load(w))
+    assert kept["title"] == "Pia Lund (soil)"
+
+
+# ---------------------------------------------------------------- around the findings
+
+
+def test_flags_that_contradict_each_other_are_refused(w: Path):
+    assert ww("reweave", "--wiki", str(w), "--dry-run", "--yes").returncode == 2
+    assert ww("reweave", "--wiki", str(w), "--mark-applied", "--yes").returncode == 2
+    r = ww("reweave", "--wiki", str(w), "--replan")
+    assert r.returncode == 2 and "--dry-run" in r.stderr
+
+
+def test_i6_a_reweave_journal_naming_a_path_outside_the_wiki_still_recovers(w: Path):
+    """A journal an earlier wiki-weaver wrote from an unchecked plan bricked every later run
+    ("touching nothing") until someone deleted .wiki/work/ by hand."""
+    outside = w.parent / "escaped.md"
+    outside.write_text("not the wiki's")
+    (w / "pia-lund.md").write_text("half a page\n")
+    work = w / ".wiki" / "work"
+    work.mkdir(parents=True)
+    (work / "draft.md").write_text("scratch")
+    journal = {"op": "reweave", "source": None, "dest": None, "committed": False}
+    journal["paths"] = ["../escaped.md", "pia-lund.md"]
+    (work / "journal.json").write_text(json.dumps(journal))
+    r = subprocess.run(
+        [sys.executable, "-m", "wiki_weaver.steps", "recover"],
+        cwd=w,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r.returncode == 0 and "outside the corpus, left alone" in r.stderr, r.stderr
+    assert not (w / "pia-lund.md").exists() and not work.exists()
+    assert outside.read_text() == "not the wiki's"
+
+
+def test_i1_a_hand_edit_cannot_widen_a_corrections_pages(w: Path):
+    assert run(w, "--mark-applied")[0] == 0
+    (w / "lens" / "corrections" / "silence.md").write_text(
+        "What's wrong: someone did not reply.\nFix: remove it.\nWhy: silence says nothing.\n"
+        "Pages: wren-talbot.md\n"
+    )
+    code, data, out = run(w, "--dry-run")
+    assert code == 0, out
+    plan = rw.load_plan(w)
+    (item,) = plan["items"]
+    assert item["part_pages"] == ["wren-talbot.md"]
+    item["part_pages"] = ["wren-talbot.md", "ivo.md"]
+    rw.save_plan(w, plan)
+    code, data, out = run(w)
+    assert code == 2 and "Pages:" in data["reason"] and "ivo.md" in data["reason"], out
+
+
+def test_i1_an_edit_may_not_grow_a_page_past_its_cap(w: Path, monkeypatch):
+    monkeypatch.chdir(w)
+    page = ORCHARD_PAGE
+    before = w / ".wiki" / "work" / "before"
+    before.mkdir(parents=True)
+    (before / page).write_text((w / page).read_text())
+    item = {"kind": "edit", "patterns": ["(?i)not on the team list"], "part_pages": [page]}
+    long = " and " + " ".join(["the survey"] * 200)  # function words and one claim, repeated
+    edits = [
+        {"page": page, "old": " (not on the team list)", "new": f' [s1: "{Q_SURVEY[6:-2]}"]{long}'}
+    ]
+    _, rejected, written = rw.apply_edits(w, item, edits, {1: ORCHARD, 2: KETTLE})
+    assert written == [page], rejected
+    findings = rw.verify(w, item, written, rw.Ctx.load(w))
+    assert any("the edits add" in f for f in findings), findings
+
+
+def test_c2_a_dry_run_without_sources_says_its_creates_will_be_refused(w: Path):
+    shutil.rmtree(w / "_sources")
+    git(w, "add", "-A")
+    git(w, "commit", "-qm", "a job without _sources/")
+    planned(w)
+    md = (w / rw.PLAN_MD_REL).read_text()
+    assert "no source text" in md and "(c1) are refused" in md
+
+
+def test_i1_a_matching_line_may_go_with_the_blank_line_after_it(w: Path, monkeypatch):
+    monkeypatch.chdir(w)
+    p = w / KETTLE_PAGE
+    p.write_text(p.read_text() + "\nNot on the team list: Pia Lund.\n\nThe kettle comes later.\n")
+    item = {"patterns": ["(?i)not on the team list"], "part_pages": [KETTLE_PAGE]}
+    edits = [
+        {"page": KETTLE_PAGE, "old": "\n\nThe kettle comes later.", "new": " The kettle."},
+        {"page": KETTLE_PAGE, "old": "Not on the team list: Pia Lund.\n\n", "new": ""},
+    ]
+    applied, rejected, _ = rw.apply_edits(w, item, edits, {1: ORCHARD, 2: KETTLE})
+    assert [r["reason"] for r in rejected] == [rw.OFF_MATCHED_LINES]  # it joins another line
+    assert len(applied) == 1 and p.read_text().endswith(".\n\nThe kettle comes later.\n")

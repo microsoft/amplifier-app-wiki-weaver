@@ -1,26 +1,31 @@
 // WikiWeaver V4 - reweave: bring an existing wiki in line with its lens and its standing
 // corrections, from what the wiki already holds (wiki_weaver/reweave.py).
-//   rw_begin: plan, apply a pending plan as reviewed, or stop (a dry run with a plan pending).
+//   rw_begin: apply a pending plan as reviewed; plan (a dry run, or --yes: plan and apply in
+//     one run); or stop (a dry run with a plan pending: plan.md refreshed). A plan.json that
+//     does not load or is stale, or an apply with no reviewed plan, stops the run (the step
+//     exits 1 and says why in <run_dir>/stop.json; the CLI refuses these before the engine starts).
 //   Planning, once per planner with triggers (lens, corrections):
 //     rw_plan_next -> plan (MODEL) -> rw_plan_take -> rw_plan_next ... -> rw_plan_check, which
-//     checks every item, writes .wiki/reweave/plan.json and plan.md, and stops a dry run.
-//   Per item, creates first: rw_item_next (journal, gather) -> build | edit (MODEL) -> rw_check
-//     (apply + verify): pass -> rw_commit | first failure -> the model once more with the
-//     findings | second -> rw_hold (writes back to HEAD, item failed). The other items go on.
-//   rw_record: lint against the run's start; the lens and corrections are recorded as applied
-//     only when every item is applied or skipped.
+//     checks every item, writes .wiki/reweave/plan.json (with the lint baseline) and plan.md,
+//     and stops a dry run.
+//   Per item, creates first: rw_item_next (journal, gather; a create in a job without source
+//     text is refused there) -> build | edit (MODEL) -> rw_check (apply + verify): pass ->
+//     rw_commit | first failure -> the model once more with the findings | second -> rw_hold
+//     (writes back to HEAD, item failed). The other items go on.
+//   rw_record: lint against the plan's baseline; the lens and corrections are recorded as
+//     applied only when every item is applied or skipped and lint finds nothing new.
 // Every inference is a box node. Every parallelogram runs deterministic glue
 // (python -m wiki_weaver.steps), never a model. The CLI holds the ingest lock for the run.
 //
 // Run from the corpus directory (`wiki-weaver reweave` does this):
 //   dot-runner run reweave.dot --cwd . --param py=<python with wiki_weaver> \
 //     --param run_dir=<abs run dir> --param dry_run=0|1 --param sources=0|1 \
-//     --param previous_lens=<file or ->
+//     --param previous_lens=<file or -> --param yes=0|1
 
 digraph WikiWeaverReweave {
     graph [
         goal="Bring the existing wiki in line with its lens and its standing corrections, building and editing pages only from what the wiki already holds, every change verified.",
-        params="py, run_dir, dry_run, sources, previous_lens",
+        params="py, run_dir, dry_run, sources, previous_lens, yes",
         default_max_retries=2,
         default_fidelity="truncate",
         model_stylesheet=".strong { llm_provider: anthropic; llm_model: opus; } .large-context { llm_provider: anthropic; llm_model: sonnet; }"
@@ -30,7 +35,7 @@ digraph WikiWeaverReweave {
     done  [shape=Msquare]
 
     rw_begin [shape=parallelogram, max_retries=0,
-        tool_command="\"$PY\" -m wiki_weaver.steps rw_begin", tool_env="py,run_dir,dry_run,sources,previous_lens"]
+        tool_command="\"$PY\" -m wiki_weaver.steps rw_begin", tool_env="py,run_dir,dry_run,sources,previous_lens,yes"]
 
     rw_plan_next [shape=parallelogram, max_retries=0,
         tool_command="\"$PY\" -m wiki_weaver.steps rw_plan_next", tool_env="py,run_dir"]
@@ -65,7 +70,9 @@ digraph WikiWeaverReweave {
     rw_record [shape=parallelogram, max_retries=0,
         tool_command="\"$PY\" -m wiki_weaver.steps rw_record", tool_env="py,run_dir"]
 
-    // Loud terminal: a glue step itself broke, or a planner gave no usable plan twice.
+    // Loud terminal: a glue step broke or refused (a plan that does not load, a stale plan,
+    // no reviewed plan), or a planner gave no usable plan twice. The CLI recovers the item in
+    // flight and puts the step's reason (<run_dir>/stop.json) in result.json.
     stop [shape=parallelogram, max_retries=0,
         tool_command="echo 'reweave stopped: a deterministic step failed; see the run logs' >&2; exit 1"]
 

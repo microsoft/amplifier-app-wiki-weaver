@@ -121,7 +121,6 @@ def check_citations(
     sources: dict[int, tuple[str, str]],
     prior: str | None = None,
     known: dict[int, str] | None = None,
-    verified: set[tuple[int, str]] | None = None,
 ) -> list[str]:
     """Every quote this write added or changed is >=5 words and an exact (whitespace-
     normalized) substring of the source version its id names; every cited source is known
@@ -133,12 +132,7 @@ def check_citations(
     known id, one in ``sources`` or in ``known`` (source_id -> filename, from the ledger).
     A job that carries the pages it needs but not every source they quote (Team Pulse's
     shape) can then write to them; a quote from a source whose text is not here is an
-    error only when this write added or changed it.
-
-    ``verified`` (reweave): (source_id, whitespace-normalized quote) pairs that stand on the
-    wiki's pages or history volumes. A new quote copied from one of them, whose source text
-    is not in this job, is accepted on that evidence; with the source text present it is
-    checked against it like any other.
+    error only when this write added or changed it, whatever else on the wiki quotes it.
     """
     errs: list[str] = []
     fm, body = split_frontmatter(text)
@@ -159,9 +153,7 @@ def check_citations(
             if len(quote.split()) < 5:
                 errs.append(f'{name}: quote under 5 words: [s{sid}: "{quote}"]')
                 continue
-            if stext is None and verified and (sid, normalize_ws(quote)) in verified:
-                pass  # copied from the wiki, where it was verified when first written
-            elif stext is None:
+            if stext is None:
                 errs.append(
                     f"{name}: quote from s{sid} ({fname}) not verifiable - that source's text "
                     f'is not in this job; cite only the current source for new claims: "{quote[:80]}"'
@@ -663,12 +655,10 @@ def run_page_checks(
     current_id: int | None = None,
     types: dict | None = None,
     known: dict[int, str] | None = None,
-    verified: set[tuple[int, str]] | None = None,
 ) -> list[str]:
     """``before_dir`` holds each existing selected page as committed before this write
     (page_select copies it there; V4 commits per source, so that copy is HEAD's version).
-    ``known`` is the ledger's source_id -> filename map; ``verified`` the quotes standing on
-    the wiki (reweave); see check_citations."""
+    ``known`` is the ledger's source_id -> filename map; see check_citations."""
     errs: list[str] = []
     for name in pages:
         p = wiki / name
@@ -681,7 +671,7 @@ def run_page_checks(
         before = read_text(prior) if prior.exists() else None
         errs += check_frontmatter(name, text)
         errs += check_duplicate_headings(name, text)
-        errs += check_citations(name, text, sources, before, known, verified)
+        errs += check_citations(name, text, sources, before, known)
         errs += check_links(name, text, wiki, before)
         errs += check_current_state(name, text)
         errs += check_history_unchanged(name, before, text)
@@ -699,10 +689,12 @@ def run_page_checks(
     return errs
 
 
-def lint_errors(wiki: Path) -> tuple[list[str], list[Path]]:
+def lint_errors(wiki: Path, known: dict[int, str] | None = None) -> tuple[list[str], list[Path]]:
     """`wiki-weaver lint`'s findings over the whole wiki, and the pages it read: every page's
     frontmatter, headings, citations (every quote against its source text: no prior, so none
-    is taken on trust), links and Current state, then index.md's links. No model."""
+    is taken on trust), links and Current state, then index.md's links. No model. With
+    ``known`` (the ledger's ids), a quote from a source whose text is absent is reported as
+    not verifiable rather than as citing an unknown source."""
     from .ledger import source_versions
     from .lib import page_files
 
@@ -713,7 +705,7 @@ def lint_errors(wiki: Path) -> tuple[list[str], list[Path]]:
         text = p.read_text(encoding="utf-8", errors="replace")
         errs += check_frontmatter(p.name, text)
         errs += check_duplicate_headings(p.name, text)
-        errs += check_citations(p.name, text, sources)
+        errs += check_citations(p.name, text, sources, None, known)
         errs += check_links(p.name, text, wiki)
         errs += check_current_state(p.name, text)
     idx = Path(wiki) / "index.md"

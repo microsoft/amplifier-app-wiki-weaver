@@ -1,6 +1,6 @@
 """reweave's deterministic core (wiki_weaver/reweave.py): correction format, the planner
 interface and the diff, plan check (near-duplicates, the lens quote, parts), the edit
-guards, the `verified` citation rule, the index line, and what is recorded as applied."""
+guards, the index line, and what is recorded as applied."""
 
 from __future__ import annotations
 
@@ -249,7 +249,10 @@ def test_coverage_leaves_an_unhandled_correction_unapplied(wiki: Path):
 
 
 def test_edit_guards_apply_only_safe_replacements(wiki: Path):
-    item = {"part_pages": ["source-2031-03-02-orchard-sync.md", "ivo.md"]}
+    item = {
+        "patterns": ["(?i)not on the team list", "will", "Ivo owns"],
+        "part_pages": ["source-2031-03-02-orchard-sync.md", "ivo.md"],
+    }
     page = "source-2031-03-02-orchard-sync.md"
     edits = [
         {"page": page, "old": " (not on the team list)", "new": ""},
@@ -274,7 +277,7 @@ def test_edit_guards_apply_only_safe_replacements(wiki: Path):
 def test_an_old_may_take_in_part_of_a_citation_it_leaves_unchanged(wiki: Path):
     """Acceptance A's two skipped edits: `old` ran on into the citation after the remark."""
     page = "source-2031-03-04-kettle-planning.md"
-    item = {"part_pages": [page]}
+    item = {"patterns": ["(?i)not on the team list"], "part_pages": [page]}
     edits = [
         {"page": page, "old": '"The kettle budget', "new": '"The new kettle budget'},  # inserts
         {"page": page, "old": 'fourteenth"]. Pia', "new": 'fifteenth"]. Pia'},  # changes one
@@ -381,7 +384,7 @@ def test_a_page_that_cites_nothing_from_a_heavy_month_is_named(wiki: Path):
 
 
 def test_an_edit_that_adds_a_citation_adds_its_source(wiki: Path):
-    item = {"part_pages": ["ivo.md"]}
+    item = {"patterns": ["Ivo owns"], "part_pages": ["ivo.md"]}
     new = 'Ivo owns the firmware; Pia moved the review [s2: "The kettle budget review moves"] and'
     rw.apply_edits(wiki, item, [{"page": "ivo.md", "old": "Ivo owns the", "new": new}], {2: KETTLE})
     fm = ck.split_frontmatter((wiki / "ivo.md").read_text())[0]
@@ -389,17 +392,6 @@ def test_an_edit_that_adds_a_citation_adds_its_source(wiki: Path):
 
 
 # ---------------------------------------------------------------- verify
-
-
-def test_a_copied_quote_stands_on_the_wiki_only_when_its_source_is_absent():
-    text = '---\ntitle: T\ntype: person\nsources:\n  - a.md\nlast_updated: 2031-01-01\n---\n- x [s1: "five words copied from wiki"]\n'
-    known = {1: "a.md"}
-    seen = {(1, "five words copied from wiki")}
-    assert "not verifiable" in ck.check_citations("p.md", text, {}, None, known)[0]
-    assert ck.check_citations("p.md", text, {}, None, known, verified=seen) == []
-    present = {1: ("a.md", "a text that says something else entirely")}
-    errs = ck.check_citations("p.md", text, present, None, known, verified=seen)
-    assert errs and "not found verbatim" in errs[0]
 
 
 def test_every_paragraph_and_bullet_of_a_new_page_carries_a_citation():
@@ -429,12 +421,6 @@ def test_every_paragraph_and_bullet_of_a_new_page_carries_a_citation():
     many = "".join(f"- claim {n}\n" for n in range(45))
     errs = ck.check_uncited_lines("p.md", many)
     assert len(errs) == ck.UNCITED_SHOWN + 1 and "and 5 more lines" in errs[-1]
-
-
-def test_verified_quotes_include_history_volumes(wiki: Path):
-    seen = rw.verified_quotes(wiki)
-    assert (1, "The orchard sensor rollout ships on Friday") in seen
-    assert (2, "The kettle budget review moves to the fourteenth") in seen
 
 
 # ---------------------------------------------------------------- index, log, notes

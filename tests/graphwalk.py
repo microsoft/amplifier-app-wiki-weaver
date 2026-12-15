@@ -9,6 +9,10 @@ is what its fake returns. Run as a script it is a fake `dot-runner run <graph> -
 the fake models come from the module named by WW_FAKE_MODELS (functions named after the box
 nodes, each taking the corpus path and returning True for success), and one trace row per node
 goes to <logs-root>/trace.jsonl, as the CLI counts model calls from it.
+
+Two hooks let a test stop the engine at a node, as a kill or a broken step would:
+WW_FAKE_PAUSE_AT=<node> writes the file WW_FAKE_PAUSE_MARK names and sleeps before the node
+runs (the test kills the run meanwhile); WW_FAKE_FAIL_AT=<node> fails the node without running it.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -48,7 +53,12 @@ def walk(
             return trail
         attrs = ns.get(cur, {})
         last, outcome = "", "success"
-        if attrs.get("shape") == "parallelogram":
+        if cur == os.environ.get("WW_FAKE_PAUSE_AT"):
+            Path(os.environ["WW_FAKE_PAUSE_MARK"]).write_text(cur)
+            time.sleep(120)
+        if cur == os.environ.get("WW_FAKE_FAIL_AT"):
+            outcome = "fail"
+        elif attrs.get("shape") == "parallelogram":
             env = dict(os.environ)
             for k in (attrs.get("tool_env") or "").split(","):
                 if k.strip():

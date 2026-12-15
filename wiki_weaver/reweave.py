@@ -63,10 +63,31 @@ EDIT_MAX_PAGES = 200  # an edit item matching more pages is refused as too broad
 MATERIAL_MAX_CHARS = 8_000_000  # gathered lines for one new page
 EDIT_MAX_SHRINK = 0.15  # edits may remove at most this share of a page's body...
 EDIT_MAX_SHRINK_CHARS = 500  # ...or this many characters, whichever is more
+EDIT_MAX_GROWTH = 0.10  # edits may add at most this share of a page's body...
+EDIT_MAX_GROWTH_CHARS = 800  # ...or this many characters, whichever is more
 ATTEMPTS = 2  # one model call, then once more with the findings
 
 PENDING, APPLIED, FAILED, SKIPPED = "pending", "applied", "failed", "skipped"
 RUNNABLE = (PENDING, FAILED)
+STATUSES = (PENDING, APPLIED, FAILED, SKIPPED)
+
+# plan.json's form. Version 2 (2026-12-14): the plan carries its lint baseline (`lint_baseline`,
+# the lint findings when it was made), and its history notes are named for it. A plan of
+# another form is not applied: `--replan` makes a new one.
+PLAN_VERSION = 2
+PLAN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")  # its run dir's name
+MADE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+ITEM_ID_RE = {"create": re.compile(r"^c\d+$"), "edit": re.compile(r"^e\d+(?:\.\d+)?$")}
+BASE_RE = re.compile(r"^e\d+$")
+ONE_LINE_RE = re.compile(r"[\r\n]")
+TITLE_BAD_RE = re.compile(r"[\[\]\r\n]")  # an index line is `- [title](file.md)`
+REPLAN = "wiki-weaver reweave --dry-run --replan"
+NO_REVIEWED_PLAN = (
+    "no reviewed plan: reweave applies only a plan made by an earlier `--dry-run`. Run "
+    "`wiki-weaver reweave --dry-run`, read .wiki/reweave/plan.md, then run `wiki-weaver reweave` "
+    "to apply it (or pass --yes to plan and apply in one run, unreviewed)"
+)
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 DAY_RE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)")
 ENTRY_DATE_WINDOW = 60  # an entry's own date is in its first characters (as roll-over reads it)
@@ -108,6 +129,26 @@ def _short(text: str, n: int) -> str:
 def _names(files: list[str], n: int = 12) -> str:
     more = f" (+{len(files) - n} more)" if len(files) > n else ""
     return ", ".join(files[:n]) + more
+
+
+def safe_name(name, suffix: str = ".md") -> bool:
+    """A file name that stays in the directory it is joined to: text with the suffix, no
+    separator, no leading dot (so neither `..` nor a hidden file)."""
+    return (
+        isinstance(name, str)
+        and name.endswith(suffix)
+        and len(name) > len(suffix)
+        and not name.startswith(".")
+        and not any(c in name for c in "/\\\x00")
+    )
+
+
+class PlanError(Exception):
+    """`.wiki/reweave/plan.json` exists but cannot be applied as it stands."""
+
+
+class StepStop(Exception):
+    """A step stops the run; its message is the reason result.json gives (errored[])."""
 
 
 # ---------------------------------------------------------------- applied state
@@ -461,14 +502,32 @@ def source_date(wiki: Path, name: str) -> str:
     return d if DATE_RE.match(d) else ""
 
 
-def verified_quotes(wiki: Path) -> set[tuple[int, str]]:
-    """Every (source id, quote) standing on a root page or a history volume: the evidence a
-    citation copied from the wiki is accepted on when its source text is not in the job."""
-    files = page_files(wiki) + sorted((Path(wiki) / HISTORY_DIR).glob("*.md"))
-    out: set[tuple[int, str]] = set()
-    for f in files:
-        out |= ck.citations_in(read_text(f))
-    return out
+def source_text_counts(wiki: Path) -> tuple[int, int]:
+    """(sources whose text this job carries, sources the ledger knows). A quote is checked
+    against its source's text, so a new page needs that text in the job."""
+    return len(lg.source_versions(wiki)), len(lg.known_sources(wiki))
+
+
+def no_source_text(have: int, known: int) -> str:
+    """Why a create item is refused in a job without source text (`have` is 0)."""
+    return (
+        f"no source text: _sources/ holds the text of {have} of the {known} sources the ledger "
+        "lists, so a new page's quotes cannot be checked against what they quote. Ship "
+        "_sources/ with the job, or set the item's status to skipped in .wiki/reweave/plan.json"
+    )
+
+
+NOT_VERIFIABLE = "not verifiable"  # check_citations: a quote whose source text is not here
+
+
+def gate_lint(wiki: Path) -> list[str]:
+    """The lint findings reweave's run-level gate compares, sorted: `wiki-weaver lint`'s over
+    the whole wiki, except quotes from sources the ledger knows whose text this job does not
+    carry (no reweave write can add one: a new quote must be found in its source's text). A
+    plan keeps these from when it was made (`lint_baseline`); its record compares against
+    them, however many runs the plan takes."""
+    errs, _ = ck.lint_errors(Path(wiki), known=lg.known_sources(wiki))
+    return sorted(e for e in errs if NOT_VERIFIABLE not in e)
 
 
 # ---------------------------------------------------------------- patterns and matches
@@ -511,6 +570,15 @@ def page_hits(text: str, rxs: list[re.Pattern]) -> list[tuple[int, str]]:
     return out
 
 
+def live_page(wiki: Path, name) -> Path | None:
+    """``name`` as a page at the corpus root that an edit may change: a regular file, never
+    a link and never index.md, log.md, lens.md or READING.md. None otherwise."""
+    if not safe_name(name) or name in NON_PAGE_FILES:
+        return None
+    p = Path(wiki) / name
+    return p if p.is_file() and not p.is_symlink() else None
+
+
 def edit_hits(
     wiki: Path, rxs: list[re.Pattern], ctx: Ctx, pages=None, types=None
 ) -> dict[str, list[tuple[int, str]]]:
@@ -522,8 +590,8 @@ def edit_hits(
     for name in names:
         if keys and ctx.type_of(name) not in keys:
             continue
-        p = contained_file(wiki, name)
-        if p is None or p.parent != Path(wiki).resolve():
+        p = live_page(wiki, name)
+        if p is None:
             continue
         hits = page_hits(read_text(p), rxs)
         if hits:
@@ -591,6 +659,12 @@ def _str_list(v) -> list[str]:
     return [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else []
 
 
+def clean_title(title: str) -> str:
+    """A page title as index.md and the frontmatter can carry it: one line, square brackets
+    turned to round ones (an index line is `- [title](file.md)`)."""
+    return normalize_ws(title).replace("[", "(").replace("]", ")")
+
+
 def check_create(item: dict, ctx: Ctx) -> str | None:
     slug = str(item.get("slug") or "").strip().removesuffix(".md")
     item["slug"] = slug
@@ -601,7 +675,7 @@ def check_create(item: dict, ctx: Ctx) -> str | None:
     pt = page_type_for(ctx.types, item.get("type"))
     if pt is None:
         return f"type {item.get('type')!r} is not a page type the lens names"
-    title = normalize_ws(str(item.get("title") or ""))
+    title = clean_title(str(item.get("title") or ""))
     if not title:
         return "no title"
     because = normalize_ws(str(item.get("because") or ""))
@@ -634,6 +708,37 @@ def check_edit(item: dict, ctx: Ctx) -> str | None:
     item["types"] = _str_list(item.get("types"))
     if not str(item.get("instruction") or "").strip():
         return "no instruction for the editor"
+    return None
+
+
+def correction_pages(wiki: Path, name) -> list[str]:
+    """The `Pages:` of the standing correction ``name`` ([] when it names none, or when
+    ``name`` is not a correction file of this wiki)."""
+    if not safe_name(name):
+        return []
+    p = contained_file(wiki, Path("lens") / "corrections" / name)
+    return parse_correction(read_text(p))["pages"] if p is not None else []
+
+
+def scope_to_correction(item: dict, ctx: Ctx) -> str | None:
+    """A correction that names `Pages:` bounds its edit to them: the item keeps the pages it
+    names that are among them, or all of them when it names none. The reason to drop it
+    when no live page is left; None to keep it."""
+    scope = correction_pages(ctx.wiki, item["trigger"])
+    if not scope:
+        return None
+    named = item.get("pages") or []
+    outside = [p for p in named if p not in scope]
+    if outside:
+        item["notes"] = (
+            str(item.get("notes") or "")
+            + f" Pages outside its correction's Pages: dropped: {_names(outside)}."
+        ).strip()
+    item["pages"] = [p for p in ([p for p in named if p in scope] or scope) if p in ctx.pages]
+    if named and not [p for p in named if p in scope]:
+        return f"none of its pages is in its correction's Pages: ({', '.join(scope)})"
+    if not item["pages"]:
+        return f"its correction's Pages: ({', '.join(scope)}) names no live page of the wiki"
     return None
 
 
@@ -707,9 +812,9 @@ def _check_one(item: dict, by_planner: dict[str, list[Trigger]], ctx: Ctx) -> st
     if why:
         return why
     if planner.name == "corrections":
-        c = parse_correction(read_text(ctx.wiki / "lens" / "corrections" / item["trigger"]))
-        if c["pages"] and not item["pages"]:
-            item["pages"] = [p for p in c["pages"] if p in ctx.pages]
+        why = scope_to_correction(item, ctx)
+        if why:
+            return why
     hits = edit_hits(ctx.wiki, rxs, ctx, item["pages"] or None, item["types"] or None)
     hlines, hvols = history_hits(ctx.wiki, rxs)
     item.update(history_hits=hlines, history_volumes=hvols)
@@ -766,21 +871,225 @@ def coverage(triggers: list[Trigger], items: list[dict], no_change: list[dict], 
 
 
 def load_plan(wiki: Path) -> dict | None:
-    data = jread(Path(wiki) / PLAN_REL, None)
-    return data if isinstance(data, dict) and isinstance(data.get("items"), list) else None
+    """The pending plan, or None when there is none. A plan.json that exists but cannot be
+    read, does not parse, or fails plan_problems raises PlanError: a plan under review is
+    never taken for "no plan" and replaced. It fails closed; `--replan` discards it."""
+    p = Path(wiki) / PLAN_REL
+    if not p.exists() and not p.is_symlink():
+        return None
+    if p.is_symlink() or not p.is_file():
+        raise PlanError(f"{PLAN_REL} is not a regular file")
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as e:
+        raise PlanError(f"{PLAN_REL} cannot be read: {e}") from None
+    except ValueError as e:
+        raise PlanError(f"{PLAN_REL} does not parse as JSON ({e})") from None
+    problems = plan_problems(Path(wiki), data)
+    if problems:
+        raise PlanError(f"{PLAN_REL} cannot be applied as it stands: " + "; ".join(problems))
+    return data
+
+
+def plan_or_none(wiki: Path) -> dict | None:
+    """load_plan for reporting: None when there is no plan or it cannot be loaded."""
+    try:
+        return load_plan(wiki)
+    except PlanError:
+        return None
+
+
+def plan_error_message(e: PlanError) -> str:
+    return (
+        f"{e}. Nothing was applied and nothing was planned in its place. Fix "
+        f".wiki/reweave/plan.json by hand (.wiki/reweave/plan.md shows the plan as it was made), "
+        f"or run `{REPLAN}` to discard it and plan again"
+    )
 
 
 def save_plan(wiki: Path, plan: dict) -> None:
     jwrite(Path(wiki) / PLAN_REL, plan)
 
 
+def plan_problems(wiki: Path, plan) -> list[str]:
+    """Why a plan.json, which a person may edit by hand, cannot be applied as it stands: its
+    form and version, its hashes, its lint baseline and every item (item_problems). Nothing
+    in it may name a file outside the wiki. [] when it can be applied."""
+    if not isinstance(plan, dict):
+        return ["it is not a JSON object"]
+    out = []
+    if plan.get("version") != PLAN_VERSION:
+        out.append(
+            f"version {plan.get('version')!r} is not {PLAN_VERSION}, the plan form this "
+            "wiki-weaver applies"
+        )
+    for key, rx, form in (
+        ("plan_id", PLAN_ID_RE, "a run id like reweave-20261214T120000.000000Z"),
+        ("made", MADE_RE, "a UTC time like 2026-12-14T12:00:00Z"),
+        ("lens_sha256", SHA_RE, "a sha256"),
+    ):
+        if not isinstance(plan.get(key), str) or not rx.match(plan[key]):
+            out.append(f"{key} {plan.get(key)!r} is not {form}")
+    text = plan.get("lens_text")
+    if not isinstance(text, str) or sha256_text(text) != plan.get("lens_sha256"):
+        out.append("lens_text is not the text lens_sha256 names")
+    for key, d in (
+        ("corrections", plan.get("corrections")),
+        ("generated", plan.get("generated", {})),
+    ):
+        if not isinstance(d, dict) or not all(
+            safe_name(k) and isinstance(v, str) and SHA_RE.match(v) for k, v in d.items()
+        ):
+            out.append(f"{key} is not a map of correction file names to sha256")
+    for key in ("triggers", "dropped", "no_change"):
+        if not isinstance(plan.get(key, []), list):
+            out.append(f"{key} is not a list")
+    lint = plan.get("lint_baseline")
+    if not isinstance(lint, list) or not all(isinstance(x, str) for x in lint):
+        out.append(
+            "no lint baseline (lint_baseline: the lint findings when the plan was made); a plan "
+            "made by an earlier wiki-weaver has none"
+        )
+    notes = plan.get("notes", [])
+    if not isinstance(notes, list) or not all(
+        isinstance(n, dict) and safe_name(n.get("file")) for n in notes
+    ):
+        out.append("notes is not a list of history notes in lens/corrections/")
+    items = plan.get("items")
+    if not isinstance(items, list):
+        return [*out, "items is not a list"]
+    seen: set[str] = set()
+    for n, item in enumerate(items, 1):
+        out += item_problems(Path(wiki), item, n, seen)
+    return out
+
+
+def item_problems(wiki: Path, item, n: int, seen: set[str]) -> list[str]:
+    """Why one plan item cannot run as it stands: its id, kind, status, planner, trigger and
+    patterns, then what its kind needs (_create_problems, _edit_problems)."""
+    if not isinstance(item, dict):
+        return [f"item {n} is not an object"]
+    iid, kind, status = item.get("id"), item.get("kind"), item.get("status")
+    where = f"item {iid}" if isinstance(iid, str) and iid else f"item {n}"
+    if kind not in ITEM_ID_RE:
+        return [f"{where}: kind {kind!r} is neither create nor edit"]
+    out = []
+    if not isinstance(iid, str) or not ITEM_ID_RE[kind].match(iid):
+        out.append(f"{where}: id {iid!r} is not a {kind} item's id")
+    elif iid in seen:
+        out.append(f"{where}: its id is used twice")
+    else:
+        seen.add(iid)
+    if status not in STATUSES:
+        out.append(
+            f"{where}: status {status!r} is not one of {', '.join(STATUSES)} (to leave an item "
+            'out, set "skipped")'
+        )
+    if item.get("planner") not in {p.name for p in PLANNERS}:
+        out.append(f"{where}: planner {item.get('planner')!r} is not one this wiki-weaver has")
+    if item.get("trigger") != "lens.md" and not safe_name(item.get("trigger")):
+        out.append(
+            f"{where}: trigger {item.get('trigger')!r} is neither lens.md nor a file in "
+            "lens/corrections/"
+        )
+    try:
+        compile_patterns(item.get("patterns"))
+    except ValueError as e:
+        out.append(f"{where}: {e}")
+    check = _create_problems if kind == "create" else _edit_problems
+    return out + [f"{where}: {x}" for x in check(wiki, item, status in RUNNABLE)]
+
+
+def _create_problems(wiki: Path, item: dict, runnable: bool) -> list[str]:
+    """A create's slug (a page name at the root, never a link) and its one-line title, type
+    and frontmatter type."""
+    out = []
+    slug = item.get("slug")
+    if not isinstance(slug, str) or not is_valid_slug(slug) or slug.startswith("source-"):
+        out.append(f"slug {slug!r} is not a page name at the wiki root")
+    elif runnable and (wiki / f"{slug}.md").is_symlink():
+        out.append(f"slug {slug!r} names a symbolic link")
+    title = item.get("title")
+    if not isinstance(title, str) or not title.strip() or TITLE_BAD_RE.search(title):
+        out.append(f"title {title!r} is empty or holds [, ] or a line break")
+    for k in ("type", "type_key", "fm_type", "because"):
+        v = item.get(k)
+        if not isinstance(v, str) or not v.strip() or (k != "because" and ONE_LINE_RE.search(v)):
+            out.append(f"{k} {v!r} is not one line of text")
+    return out
+
+
+def _edit_problems(wiki: Path, item: dict, runnable: bool) -> list[str]:
+    """An edit's base and instruction, and its pages: pages at the root, never links, and
+    within its correction's `Pages:`."""
+    out = []
+    iid, base = item.get("id"), item.get("base")
+    if (
+        not isinstance(base, str)
+        or not BASE_RE.match(base)
+        or (isinstance(iid, str) and iid != base and not iid.startswith(base + "."))
+    ):
+        out.append(f"base {base!r} is not its edit's id (e<n>)")
+    if not isinstance(item.get("instruction"), str) or not item["instruction"].strip():
+        out.append("no instruction")
+    pages = item.get("part_pages")
+    if not isinstance(pages, list):
+        return [*out, "part_pages is not a list"]
+    bad = [str(p) for p in pages if not safe_name(p) or p in NON_PAGE_FILES]
+    if bad:
+        out.append(f"part_pages names files that are not pages at the wiki root: {_names(bad)}")
+    if not runnable:
+        return out
+    links = [p for p in pages if str(p) not in bad and (wiki / p).is_symlink()]
+    if links:
+        out.append(f"part_pages names symbolic links: {_names(links)}")
+    scope = (
+        correction_pages(wiki, item.get("trigger")) if item.get("planner") == "corrections" else []
+    )
+    outside = [str(p) for p in pages if scope and p not in scope]
+    if outside:
+        out.append(
+            f"part_pages lie outside its correction's Pages: ({', '.join(scope)}): "
+            f"{_names(outside)}"
+        )
+    return out
+
+
+def stale_reasons(wiki: Path, plan: dict) -> list[str]:
+    """What changed since the pending plan was made: lens.md, or a standing correction
+    added, changed or removed (the plan's own history notes aside). [] when it runs as
+    reviewed."""
+    out = []
+    if plan.get("lens_sha256") != sha256_text(lens_text(wiki)):
+        out.append("lens.md changed")
+    gen = set(plan.get("generated") or {})
+    now = {k: v for k, v in current_corrections(wiki).items() if k not in gen}
+    was = plan.get("corrections") or {}
+    for name in sorted(set(now) | set(was)):
+        if name not in was:
+            out.append(f"correction {name} added")
+        elif name not in now:
+            out.append(f"correction {name} removed")
+        elif now[name] != was[name]:
+            out.append(f"correction {name} changed")
+    return out
+
+
 def plan_matches(wiki: Path, plan: dict) -> bool:
     """The pending plan was made for the lens and the corrections as they are now (its own
     generated history notes aside): it runs as reviewed."""
-    gen = set(plan.get("generated") or {})
-    cur = {k: v for k, v in current_corrections(wiki).items() if k not in gen}
-    return plan.get("lens_sha256") == sha256_text(lens_text(wiki)) and cur == plan.get(
-        "corrections"
+    return not stale_reasons(wiki, plan)
+
+
+def stale_message(plan: dict, reasons: list[str]) -> str:
+    applied = plan_counts(plan)["applied"]
+    kept = f" Its {applied} applied item(s) stay applied." if applied else ""
+    return (
+        f"the pending plan {plan.get('plan_id')} ({PLAN_REL}) was made for another lens or other "
+        f"corrections ({'; '.join(reasons)}): it is not applied, and nothing is planned in its "
+        f"place.{kept} Run `{REPLAN}` to plan again for the lens and corrections as they are "
+        "now (read .wiki/reweave/plan.md, then run `wiki-weaver reweave`), or put back the lens "
+        "and corrections it was made for"
     )
 
 
@@ -849,9 +1158,16 @@ def render_plan_md(plan: dict, note: str = "") -> str:
             out.append(f"- ({n.get('trigger')}) {n.get('what')}: {n.get('why')}\n")
     out.append(
         "\n## How to apply\n\nRun `wiki-weaver reweave` (without `--dry-run`): it applies this "
-        "plan as it stands. To leave an item out, set its `status` to `skipped` with a "
-        "`reason` in `.wiki/reweave/plan.json`. To keep a dropped near-duplicate, set "
-        '`"duplicate_ok": true` on it there. `--replan` discards the plan.\n'
+        "plan as it stands, and only while lens.md and lens/corrections/ are as they were when "
+        "it was made. To leave an item out, set its `status` to `skipped` with a `reason` in "
+        "`.wiki/reweave/plan.json`: a skipped item is never applied. To keep a dropped "
+        'near-duplicate, set `"duplicate_ok": true` on it there. A plan.json that does not '
+        "parse, names a status other than pending, applied, failed or skipped, or names a file "
+        "outside the wiki stops the run, and so does a change to the lens or the corrections "
+        f"after the plan was made: nothing is applied and nothing is planned in its place. "
+        f"`{REPLAN}` discards the plan and plans again. The run records the lens and corrections "
+        "as applied only when every item is applied or skipped and `wiki-weaver lint` finds no "
+        "error the wiki did not have when the plan was made.\n"
     )
     return "".join(out)
 
@@ -945,11 +1261,11 @@ def style_page(ctx: Ctx, tkey: str) -> str | None:
     return min(plain, key=lambda x: (abs(x[0] - mid), x[1]))[1]
 
 
-def corrections_text(wiki: Path, extra: list[tuple[str, str]] = ()) -> str:
+def corrections_text(wiki: Path, extra: list[tuple[str, str]] | None = None) -> str:
     out = []
     for name in current_corrections(wiki):
         out.append(f"## {name}\n{read_text(Path(wiki) / 'lens' / 'corrections' / name).strip()}\n")
-    for name, text in extra:
+    for name, text in extra or []:
         out.append(f"## {name} (this plan adds it)\n{text.strip()}\n")
     return "\n".join(out) or "(none)\n"
 
@@ -1201,7 +1517,21 @@ def render_edit_item(plan: dict, item: dict, hits: dict[str, list[tuple[int, str
 
 
 def plan_note_name(plan: dict, item: dict) -> str:
-    return f"{plan['made'][:10]} reweave {item.get('base') or item['id']}.md"
+    """The standing correction an edit's history note is written as: dated, and named for
+    its plan and its edit, so the notes of two plans made on one day never share a name."""
+    key = str(plan["plan_id"]).removeprefix("reweave-")
+    return f"{plan['made'][:10]} reweave {key} {item.get('base') or item['id']}.md"
+
+
+def free_note_name(wiki: Path, name: str) -> str:
+    """``name``, or the first of `<stem> 2.md`, `<stem> 3.md`, ... that lens/corrections/
+    does not hold yet: a history note never replaces a file there."""
+    d = corrections_dir(wiki)
+    stem, n, out = name.removesuffix(".md"), 1, name
+    while (d / out).exists() or (d / out).is_symlink():
+        n += 1
+        out = f"{stem} {n}.md"
+    return out
 
 
 def sync_frontmatter(wiki: Path, text: str, item: dict, known: dict[int, str]) -> str:
@@ -1243,7 +1573,7 @@ def take_stray(wiki: Path, item: dict) -> list[str]:
     name = f"{item.get('slug')}.md"
     draft = wiki_work(wiki) / "draft.md"
     if item["kind"] == "create" and name in stray and not draft.is_file():
-        draft.write_text(read_text(Path(wiki) / name))
+        draft.write_text(read_text(Path(wiki) / name), encoding="utf-8")
         stray_others = [p for p in stray if p != name]
     else:
         stray_others = stray
@@ -1255,12 +1585,16 @@ def take_stray(wiki: Path, item: dict) -> list[str]:
 
 
 def apply_create(wiki: Path, item: dict, known: dict[int, str]) -> tuple[list[str], list[str]]:
-    """Place the builder's draft as `<slug>.md`. Returns (findings, paths written)."""
+    """Place the builder's draft as `<slug>.md`, a new file at the corpus root (never over a
+    page, never through a link). Returns (findings, paths written)."""
     draft = wiki_work(wiki) / "draft.md"
     if not draft.is_file() or not read_text(draft).strip():
         return ["build: no draft (.wiki/work/draft.md was not written)"], []
-    name = f"{item['slug']}.md"
-    if (Path(wiki) / name).exists():
+    slug = str(item.get("slug") or "")
+    if not is_valid_slug(slug) or slug.startswith("source-"):
+        return [f"build: {slug!r} is not a page name; nothing is written"], []
+    name = f"{slug}.md"
+    if (Path(wiki) / name).exists() or (Path(wiki) / name).is_symlink():
         return [f"{name} exists already; a new page is never written over one"], []
     page = sync_frontmatter(wiki, read_text(draft), item, known)
     atomic_write_text(Path(wiki) / name, page, 0o644)
@@ -1349,63 +1683,174 @@ def unaddressed_findings(left: list[tuple[str, int, str]]) -> list[str]:
     return out
 
 
+OFF_MATCHED_LINES = (
+    "the change is on a line the item's patterns do not match; change only the matching lines shown"
+)
+ADDS_UNCITED = (
+    "the change gives words to a line with no citation; on such a line remove the wrong words "
+    "rather than rewrite them, or cite what the new words say on that line"
+)
+LINK_RE = re.compile(r"\[\[[^\]\n]*\]\]|\[[^\]\n]*\]\([^)\s]*\)")
+# words that carry no claim of their own: a replacement may add them to an uncited line
+FUNCTION_WORDS = frozenset(
+    {
+        "a", "also", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "is",
+        "it", "its", "of", "on", "or", "s", "see", "that", "the", "these", "this", "those",
+        "to", "was", "were", "with",
+    }
+)  # fmt: skip
+
+
+def claim_words(line: str) -> Counter:
+    """The words of ``line`` that can state something: its citations, its links and
+    function words ("see", "and", "the", ...) aside."""
+    text = LINK_RE.sub(" ", ck.CITE_RE.sub(" ", line))
+    return Counter(w for w in re.findall(r"\w+", text.casefold()) if w not in FUNCTION_WORDS)
+
+
+@dataclass
+class EditPage:
+    """A page under edit: its text, and per line whether a replacement may change it (a
+    line the item's patterns match, or one a replacement made from such lines)."""
+
+    text: str
+    editable: list[bool]
+
+    @classmethod
+    def read(cls, path: Path, rxs: list[re.Pattern]) -> EditPage:
+        text = read_text(path)
+        hits = {i for i, _ in page_hits(text, rxs)}
+        return cls(text, [i in hits for i in range(1, text.count("\n") + 2)])
+
+
+@dataclass
+class LineChange:
+    """A replacement of text[a:b] by ``mid``, by whole lines: the index of the first line it
+    touches, those lines before and after it, and the difflib opcodes between them."""
+
+    a: int
+    b: int
+    mid: str
+    first: int
+    before: list[str]
+    after: list[str]
+    ops: list
+
+    @classmethod
+    def of(cls, text: str, a: int, b: int, mid: str) -> LineChange:
+        start = text.rfind("\n", 0, a) + 1
+        end = text.find("\n", b)
+        end = len(text) if end < 0 else end
+        before = text[start:end].split("\n")
+        after = (text[start:a] + mid + text[b:end]).split("\n")
+        ops = difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
+        return cls(a, b, mid, text.count("\n", 0, start), before, after, ops)
+
+    def removed(self) -> list[int]:
+        """The page's line indexes the replacement changes or removes."""
+        return [
+            self.first + i for t, i1, i2, _, _ in self.ops if t != "equal" for i in range(i1, i2)
+        ]
+
+    def added(self) -> list[str]:
+        """The lines it changes or adds, as they read after it."""
+        return [x for t, _, _, j1, j2 in self.ops if t != "equal" for x in self.after[j1:j2]]
+
+    def finding(self, page: EditPage) -> str | None:
+        """OFF_MATCHED_LINES when it changes a line that is not editable (a blank line may go
+        with an editable one), or, adding whole lines, sits by none that is; ADDS_UNCITED
+        when a line it changes or adds has words the lines it replaces did not and no
+        citation. None when it may be applied."""
+        removed = self.removed()
+        if removed:
+            blank = {i for i in removed if not self.before[i - self.first].strip()}
+            ok = all(page.editable[i] or i in blank for i in removed)
+            ok = ok and any(page.editable[i] for i in removed)
+        else:
+            ok = any(page.editable[self.first : self.first + len(self.before)])
+        if not ok:
+            return OFF_MATCHED_LINES
+        gone: Counter = Counter()
+        for i in removed:
+            gone += claim_words(self.before[i - self.first])
+        for line in self.added():
+            if claim_words(line) - gone and not ck.CITE_RE.search(line):
+                return ADDS_UNCITED
+        return None
+
+    def apply(self, page: EditPage) -> None:
+        tags = page.editable
+        mid: list[bool] = []
+        for t, i1, i2, j1, j2 in self.ops:
+            mid += tags[self.first + i1 : self.first + i2] if t == "equal" else [True] * (j2 - j1)
+        page.editable = tags[: self.first] + mid + tags[self.first + len(self.before) :]
+        page.text = page.text[: self.a] + self.mid + page.text[self.b :]
+
+
 def apply_edits(
     wiki: Path, item: dict, edits: list[dict], known: dict[int, str]
 ) -> tuple[list[dict], list[dict], list[str]]:
     """Apply each replacement with the guards: the page is one of this part's pages; `old`
     occurs exactly once there; the text it changes is outside the frontmatter and every
-    citation. A replacement that fails a guard is skipped and listed. Cited sources the new
-    text adds are added to `sources:`. Returns (applied, rejected, paths written)."""
+    citation, and on lines the item's patterns match; a line it gives words it did not have
+    carries a citation (removing words, or adding a link, needs none). A replacement that
+    fails a guard is skipped and listed. Cited sources the new text adds are added to
+    `sources:`. Returns (applied, rejected, paths written)."""
     allowed = set(item.get("part_pages") or [])
-    texts: dict[str, str] = {}
+    rxs = compile_patterns(item.get("patterns"))
+    pages: dict[str, EditPage] = {}
     applied, rejected = [], []
     for e in edits:
         page, old, new = str(e.get("page") or ""), e.get("old"), e.get("new")
-        why = _edit_guard(wiki, page, old, new, allowed, texts)
-        if why:
+        why, change = _edit_guard(wiki, page, old, new, allowed, pages, rxs)
+        if why or change is None:
             rejected.append({"page": page, "old": _short(str(old or ""), 120), "reason": why})
             continue
-        texts[page] = texts[page].replace(old, new, 1)
+        change.apply(pages[page])
         applied.append({"page": page, "old": old, "new": new, "why": str(e.get("why") or "")})
     written = []
-    for page, text in texts.items():
+    for page, pg in pages.items():
         path = Path(wiki) / page
-        if text == read_text(path):
+        if pg.text == read_text(path):
             continue
         was = Counter(ck.CITE_RE.findall(read_text(path)))
-        new_ids = (Counter(ck.CITE_RE.findall(text)) - was).keys()
-        text = add_sources(text, sorted({known[int(i)] for i, _ in new_ids if int(i) in known}))
+        new_ids = (Counter(ck.CITE_RE.findall(pg.text)) - was).keys()
+        text = add_sources(pg.text, sorted({known[int(i)] for i, _ in new_ids if int(i) in known}))
         atomic_write_text(path, text, path.stat().st_mode & 0o777)
         written.append(page)
     return applied, rejected, written
 
 
-def _edit_guard(wiki, page, old, new, allowed, texts) -> str | None:
+def _edit_guard(
+    wiki, page, old, new, allowed, pages: dict[str, EditPage], rxs
+) -> tuple[str | None, LineChange | None]:
     if page not in allowed:
-        return "not one of this item's pages"
+        return "not one of this item's pages", None
     if not isinstance(old, str) or not old or not isinstance(new, str):
-        return "old and new must be text, old not empty"
+        return "old and new must be text, old not empty", None
     if old == new:
-        return "no change"
-    if page not in texts:
-        p = contained_file(wiki, page)
-        if p is None or p.parent != Path(wiki).resolve():
-            return "not a live page"
-        texts[page] = read_text(p)
-    text = texts[page]
+        return "no change", None
+    if page not in pages:
+        p = live_page(wiki, page)
+        if p is None:
+            return "not a live page", None
+        pages[page] = EditPage.read(p, rxs)
+    text = pages[page].text
     n = text.count(old)
     if n != 1:
-        return f"old occurs {n} times on the page (it must occur exactly once)"
+        return f"old occurs {n} times on the page (it must occur exactly once)", None
     pos = text.find(old)
-    a, b = changed_span(old, new)
-    a, b = pos + a, pos + b
+    p0, p1 = changed_span(old, new)
+    a, b = pos + p0, pos + p1
     m = FRONTMATTER_RE.match(text)
     if m and a < m.end():
-        return "the change is in the frontmatter, which code keeps"
+        return "the change is in the frontmatter, which code keeps", None
     for c in ck.CITE_RE.finditer(text):
         if (c.start() < b and a < c.end()) if a < b else (c.start() < a < c.end()):
-            return "the change touches a citation; citations are never edited"
-    return None
+            return "the change touches a citation; citations are never edited", None
+    change = LineChange.of(text, a, b, new[p0 : len(new) - (len(old) - p1)])
+    why = change.finding(pages[page])
+    return (why, None) if why else (None, change)
 
 
 def changed_span(old: str, new: str) -> tuple[int, int]:
@@ -1427,13 +1872,12 @@ def verify(
     item: dict,
     written: list[str],
     ctx: Ctx,
-    verified: set[tuple[int, str]],
 ) -> list[str]:
     """The item's checks: the engine's page checks (frontmatter, headings, Current state
     form, History unchanged, lens sections, kept lists, links, and every new quote verbatim
-    in its source when the text is here, else standing on the wiki), plus a new page's
-    budget and a citation on every paragraph and bullet of it, and an edit's citations kept
-    and its pages not cut by more than EDIT_MAX_SHRINK."""
+    in its source's text, which must be in the job), plus a new page's budget and a citation
+    on every paragraph and bullet of it, and an edit's citations kept and its pages neither
+    cut by more than EDIT_MAX_SHRINK nor grown by more than EDIT_MAX_GROWTH."""
     before = wiki_work(wiki) / "before"
     findings = ck.run_page_checks(
         Path(wiki),
@@ -1443,7 +1887,6 @@ def verify(
         None,
         ctx.types,
         known=lg.known_sources(wiki),
-        verified=verified,
     )
     if item["kind"] == "edit":
         # an edit rewrites lines by design; the line-loss rule gives way to a size rule
@@ -1457,6 +1900,11 @@ def verify(
                 findings.append(
                     f"{name}: the edits cut {a - b} of {a} characters (at most 15%, or "
                     f"{EDIT_MAX_SHRINK_CHARS} characters, may go)"
+                )
+            if b - a > max(EDIT_MAX_GROWTH * a, EDIT_MAX_GROWTH_CHARS):
+                findings.append(
+                    f"{name}: the edits add {b - a} characters to {a} (at most 10%, or "
+                    f"{EDIT_MAX_GROWTH_CHARS} characters, may be added)"
                 )
     else:
         for name in written:
@@ -1480,7 +1928,7 @@ def verify(
 def index_entry(wiki: Path, name: str, text: str, summary: str) -> str:
     """`- [title](file.md) · first to last source date · one sentence`, as index.md has it."""
     fm = split_frontmatter(text)[0] or {}
-    title = str(fm.get("title") or name[:-3])
+    title = clean_title(str(fm.get("title") or name[:-3]))
     srcs = [s for s in (fm.get("sources") or []) if isinstance(s, str)]
     dates = sorted(d for d in (source_date(wiki, s) for s in srcs) if d)
     span = (
@@ -1517,7 +1965,8 @@ def insert_index_line(index: str, entry: str, tkey: str, ctx: Ctx, group_name: s
         )
         if n and (best is None or n > best[0]):
             best = (n, start, end)
-    title = LINK_LINE_RE.match(entry).group(1).casefold()
+    own = LINK_LINE_RE.match(entry)
+    title = (own.group(1) if own else entry).casefold()
     if best is None:
         at = next((i for i in heads if lines[i].strip().lower() == "## sources"), len(lines))
         block = [f"## {group_name}", "", entry, ""]
@@ -1525,10 +1974,10 @@ def insert_index_line(index: str, entry: str, tkey: str, ctx: Ctx, group_name: s
             block = ["", *block]
         return "\n".join(lines[:at] + block + lines[at:])
     _, start, end = best
-    items = [i for i in range(start + 1, end) if LINK_LINE_RE.match(lines[i])]
-    at = next((i for i in items if LINK_LINE_RE.match(lines[i]).group(1).casefold() > title), None)
+    items = [(i, m.group(1)) for i in range(start + 1, end) if (m := LINK_LINE_RE.match(lines[i]))]
+    at = next((i for i, t in items if t.casefold() > title), None)
     if at is None:
-        at = (items[-1] + 1) if items else start + 2
+        at = (items[-1][0] + 1) if items else start + 2
     return "\n".join(lines[:at] + [entry] + lines[at:])
 
 

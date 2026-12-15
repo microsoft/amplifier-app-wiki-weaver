@@ -8,6 +8,7 @@ This module never calls a model.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -101,8 +102,12 @@ def run_graph(
     logs_root: Path,
     human_gate: str = "fail",
     log_file: Path | None = None,
+    own_group: bool = False,
 ) -> int:
-    """Launch one graph on the dot-runner engine with the corpus as cwd."""
+    """Launch one graph on the dot-runner engine with the corpus as cwd. With ``own_group``
+    the engine runs in a process group of its own; if this process is interrupted, that
+    whole group (the engine, its steps and model sessions) is stopped before the exception
+    goes on, so nothing writes to the corpus while the caller recovers it."""
     exe = shutil.which("dot-runner")
     if not exe:
         die("dot-runner not found on PATH (run `wiki-weaver doctor`)")
@@ -115,14 +120,51 @@ def run_graph(
     if human_gate == "console":
         return subprocess.run(cmd, cwd=corpus, check=False).returncode
     with log_file.open("a") as fh:
-        return subprocess.run(
+        if not own_group:
+            return subprocess.run(
+                cmd,
+                cwd=corpus,
+                stdout=fh,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                check=False,
+            ).returncode
+        proc = subprocess.Popen(
             cmd,
             cwd=corpus,
             stdout=fh,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
-            check=False,
-        ).returncode
+            start_new_session=True,
+        )
+        try:
+            return proc.wait()
+        except BaseException:
+            with contextlib.suppress(ValueError):  # a second signal must not cut this short
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                signal.signal(signal.SIGINT, signal.SIG_IGN)
+            stop_group(proc)
+            raise
+
+
+def stop_group(proc: subprocess.Popen, grace: float = 5.0) -> None:
+    """End ``proc`` and every process in its group (it leads one: start_new_session):
+    SIGTERM, then SIGKILL after ``grace`` seconds; return once none is left, or after the
+    SIGKILL's wait. Git and Python steps clean up on SIGTERM (no stale index.lock)."""
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5.0)):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            proc.poll()
+            return
+        deadline = time.time() + wait
+        while time.time() < deadline:
+            proc.poll()  # reap the leader, or the group never empties
+            try:
+                os.killpg(proc.pid, 0)
+            except (ProcessLookupError, PermissionError):
+                return
+            time.sleep(0.1)
 
 
 def git(corpus: Path, *args: str) -> subprocess.CompletedProcess:
@@ -507,6 +549,29 @@ def _ingest_locked(corpus: Path, a: argparse.Namespace) -> int:
         raise
 
 
+class Terminated(SystemExit):
+    """SIGTERM, raised in the main thread while a reweave runs: the run stops its engine,
+    recovers the item in flight and writes its final result before it exits 1."""
+
+
+def _terminate(*_) -> None:
+    raise Terminated(1)
+
+
+def _reweave_usage(a: argparse.Namespace) -> str | None:
+    """The flag combinations reweave refuses before it touches the wiki."""
+    if a.mark_applied and (a.dry_run or a.replan or a.previous_lens or a.sources or a.yes):
+        return "--mark-applied takes no other reweave flag"
+    if a.dry_run and a.yes:
+        return "--dry-run plans for review and --yes plans and applies in one run: pass one"
+    if a.replan and not (a.dry_run or a.yes):
+        return (
+            "--replan discards the pending plan and plans again: pass --dry-run to plan for "
+            "review, or --yes to plan and apply in one run"
+        )
+    return None
+
+
 def cmd_reweave(a: argparse.Namespace) -> int:
     """Bring an existing wiki in line with its lens and its standing corrections, under the
     ingest lock (wiki_weaver.reweave, pipeline/reweave.dot)."""
@@ -514,8 +579,9 @@ def cmd_reweave(a: argparse.Namespace) -> int:
     if not corpus.is_dir():
         print(f"wiki-weaver: wiki dir not found: {corpus}", file=sys.stderr)
         return rs.EXIT_ERRORED
-    if a.mark_applied and (a.dry_run or a.replan or a.previous_lens or a.sources):
-        print("wiki-weaver: --mark-applied takes no other reweave flag", file=sys.stderr)
+    usage = _reweave_usage(a)
+    if usage:
+        print(f"wiki-weaver: {usage}", file=sys.stderr)
         return rs.EXIT_USAGE
     if a.previous_lens and not Path(a.previous_lens).expanduser().is_file():
         print(f"wiki-weaver: --previous-lens {a.previous_lens}: not a file", file=sys.stderr)
@@ -528,17 +594,153 @@ def cmd_reweave(a: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return rs.EXIT_LOCKED
-    prev = signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(1)))
+    prev_term = signal.signal(signal.SIGTERM, _terminate)
+    prev_int = signal.getsignal(signal.SIGINT)
     try:
         return _reweave_locked(corpus, a)
     finally:
-        signal.signal(signal.SIGTERM, prev)
+        signal.signal(signal.SIGTERM, prev_term)
+        signal.signal(signal.SIGINT, prev_int)
         pidlock.release(lock)
 
 
-# reweave's verdicts beyond ingest's: a dry run that wrote a plan, a baseline marked by hand,
-# a plan completed with no item left to run. Each is a success.
-REWEAVE_EXIT = {**rs.EXIT_FOR_VERDICT, "planned": 0, "marked": 0, "recorded": 0}
+# reweave's verdicts and exit codes. Beyond ingest's: a dry run that wrote a plan, a baseline
+# marked by hand, a plan completed with no item left to run (each a success, 0). `partial` is
+# EXIT_PARTIAL, not ingest's 0: some items applied, others failed or are left, the baseline
+# holds. 0 always means the plan is applied and recorded (or planned, or marked).
+REWEAVE_EXIT = {
+    **rs.EXIT_FOR_VERDICT,
+    "partial": rs.EXIT_PARTIAL,
+    "planned": 0,
+    "marked": 0,
+    "recorded": 0,
+}
+# one plain word per verdict, for a caller that needs only what happened
+REWEAVE_OUTCOME = {
+    "converged": "applied",
+    "recorded": "applied",
+    "partial": "partial",
+    "failed": "failed",
+    "blocked": "blocked",
+    "errored": "errored",
+    "empty": "nothing to do",
+    "planned": "planned",
+    "marked": "marked",
+}
+
+
+def reweave_verdict(rows: list[dict], errored: list[dict], rec: dict, mode, dry_run: bool) -> str:
+    """A reweave run's verdict, from its item rows, its errors, its record (record.json:
+    whether the baseline advanced) and what rw_begin decided (`mode`): `errored`; `empty`
+    (nothing to do); `planned` (a dry run); `converged` or `recorded` when the plan is
+    complete and recorded (items run now, or none); else `partial` (items applied, others
+    failed or left) or `failed` (items ran, none applied)."""
+    if errored:
+        return "errored"
+    if mode == "nothing":
+        return "empty"
+    if dry_run and mode in ("plan", "planned"):
+        return "planned"
+    if rec.get("baseline_advanced"):
+        return "converged" if rows else "recorded"
+    if any(r.get("status") == "converged" for r in rows):
+        return "partial"
+    if any(r.get("status") == "failed" for r in rows):
+        return "failed"
+    return "partial"
+
+
+def _reweave_reason(data: dict) -> str:
+    """One sentence for result.json `reason`: why the run ended as it did."""
+    from .reweave import _short
+
+    v, items = data["verdict"], data.get("items") or {}
+    if v == "errored":
+        return data["errored"][0]["reason"] if data["errored"] else "the run errored"
+    if v == "empty":
+        return "nothing to do: the wiki is in line with its lens and standing corrections"
+    if v == "marked":
+        return "the current lens and standing corrections are recorded as applied; no page changed"
+    if v == "planned":
+        return (
+            f"plan {data.get('plan_id')}: {items.get('items', 0)} item(s), "
+            f"{items.get('dropped', 0)} dropped by plan check; nothing applied. Read "
+            ".wiki/reweave/plan.md, then run `wiki-weaver reweave` to apply it"
+        )
+    if v in ("converged", "recorded"):
+        return (
+            f"plan {data.get('plan_id')} is applied and recorded: {items.get('applied', 0)} "
+            f"item(s) applied, {items.get('skipped', 0)} skipped; the wiki is in line with "
+            "lens.md and its standing corrections"
+        )
+    failed = "; ".join(f"{f['source']} ({_short(f['reason'], 160)})" for f in data["failed"][:5])
+    if v == "failed":
+        return f"no item applied, failed: {failed}. The baseline holds; run again to retry"
+    parts = [f"{items.get('applied', 0)} of {items.get('items', 0)} item(s) applied"]
+    if failed:
+        parts.append(f"failed: {failed}")
+    if items.get("pending"):
+        parts.append(f"{items['pending']} pending")
+    return (
+        "; ".join(parts) + ". The baseline holds until every item is applied or skipped: run "
+        "`wiki-weaver reweave` again to retry"
+    )
+
+
+def _reweave_warnings(data: dict, rows: list[dict], notes: list[str], more: list[str]) -> list[str]:
+    """What a person should look at though the run did what it could: notes, a recovery, and
+    what each applied item reported rather than held (the plan and log name each one)."""
+    out = [*notes, *more]
+    for r in rows:
+        if r.get("status") != "converged":
+            continue
+        sid = r.get("source")
+        if r.get("edits_rejected"):
+            out.append(f"{sid}: {r['edits_rejected']} replacement(s) skipped by the guards")
+        if r.get("lines_undecided"):
+            out.append(f"{sid}: {r['lines_undecided']} matching line(s) left with no decision")
+        if r.get("months_not_cited"):
+            months = ", ".join(str(m[0]) for m in r["months_not_cited"])
+            out.append(f"{sid}: the new page cites nothing from {months}")
+    pending = (data.get("items") or {}).get("pending")
+    if pending and data["verdict"] == "partial":
+        out.append(f"{pending} item(s) left pending (at most 25 run per invocation): run again")
+    return out
+
+
+def _reweave_stop_reason(run_dir: Path, trace: list[dict], rc: int) -> str:
+    """Why the engine stopped, from what the run left: the step's own reason (stop.json),
+    else the last node that failed (a model step's cause from its status.json), else the
+    engine's exit code."""
+    from .reweave import jread
+    from .reweave_steps import STOP, model_failure
+
+    stop = jread(run_dir / STOP, None)
+    if isinstance(stop, dict) and stop.get("reason"):
+        return f"{stop.get('step')}: {stop['reason']}"
+    failed = [
+        str(t["node_id"])
+        for t in trace
+        if t.get("status") != "success" and t.get("node_id") not in (None, "start", "stop", "done")
+    ]
+    if failed:
+        if failed[-1] in ("plan", "build", "edit"):
+            return model_failure(run_dir, failed[-1])[1]
+        fatal = _engine_git_fatal(run_dir / "engine", trace)
+        return f"{failed[-1]} failed" + (f": {fatal}" if fatal else "")
+    return f"the engine exited {rc}"
+
+
+def _recover_after(corpus: Path, errored: list[dict], warnings: list[str]) -> None:
+    """Return the item in flight to HEAD (its journal names its writes) before the run
+    exits, whatever stopped it: the package that goes back carries no half-written item."""
+    ok, msg = recover(corpus)
+    if not ok:
+        errored.append(
+            {"kind": "recovery", "reason": f"{msg}; the item in flight may be left half-written"}
+        )
+    elif msg:
+        warnings.append(f"recovered the item in flight: {msg}")
 
 
 def _commit_paths(corpus: Path, paths: list[str], message: str) -> None:
@@ -560,17 +762,18 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
     run_id, run_dir = "", None
     errored: list[dict] = []
     notes: list[str] = []
+    warnings: list[str] = []
     triggers: list[dict] = []
-    verdict: str | None = None
+    state: dict = {"verdict": None, "mode": None, "touched": False}
 
-    def finish(status: str = "final") -> dict:
+    def record(status: str) -> dict:
         rows = jlines(run_dir / "changes.jsonl") if run_dir else []
         trace = _trace(run_dir / "engine") if run_dir else []
         per_node = {
             n: sum(1 for t in trace if t.get("node_id") == n) for n in ("plan", "build", "edit")
         }
-        rec = rw.jread(run_dir / "record.json", {}) if run_dir else {}
-        plan = rw.load_plan(corpus) or {}
+        rec = (rw.jread(run_dir / "record.json", {}) if run_dir else {}) or {}
+        plan = rw.plan_or_none(corpus) or {}
         data = rs.build(
             run_id=run_id,
             status=status,
@@ -584,6 +787,8 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
                 else None,
                 "wall_seconds": round(time.time() - t0, 1),
                 "dry_run": a.dry_run,
+                "yes": a.yes,
+                "replan": a.replan,
                 "with_sources": a.sources,
                 "trigger": triggers,
                 "plan_id": rec.get("plan_id") or plan.get("plan_id"),
@@ -592,7 +797,7 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
                     {
                         p
                         for r in rows
-                        if r.get("kind") == "create"
+                        if r.get("kind") == "create" and r.get("status") == "converged"
                         for p in r.get("pages_touched") or []
                     }
                 ),
@@ -600,7 +805,7 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
                     {
                         p
                         for r in rows
-                        if r.get("kind") == "edit"
+                        if r.get("kind") == "edit" and r.get("status") == "converged"
                         for p in r.get("pages_touched") or []
                     }
                 ),
@@ -614,25 +819,32 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
                 "wiki_weaver_version": resolve_version(__version__),
             },
         )
-        if verdict and not errored:
-            data["verdict"] = verdict
-        if run_dir is not None:
-            rs.write(run_dir / "result.json", data)
-            if status == "final":
-                rs.write(corpus / rw.LAST_REL, data)  # travels; .wiki/runs/ does not
+        if status != "final":
+            return {**data, "outcome": "in progress", "reason": "", "warnings": []}
+        verdict = state["verdict"] or reweave_verdict(rows, errored, rec, state["mode"], a.dry_run)
+        data["verdict"] = "errored" if errored else verdict
+        data["outcome"] = REWEAVE_OUTCOME[data["verdict"]]
+        data["reason"] = _reweave_reason(data)
+        data["warnings"] = _reweave_warnings(data, rows, notes, warnings)
         return data
 
     def done(code: int | None = None) -> int:
-        data = finish("final")
-        print(
-            json.dumps(
-                {
-                    k: data.get(k)
-                    for k in ("run_id", "verdict", "counts", "items", "model_calls", "wall_seconds")
-                }
-            )
-        )
-        return code if code is not None else REWEAVE_EXIT[data["verdict"]]
+        data = record("final")
+        code = REWEAVE_EXIT[data["verdict"]] if code is None else code
+        data["exit_code"] = code
+        if run_dir is not None:
+            rs.write(run_dir / "result.json", data)
+            rs.write(corpus / rw.LAST_REL, data)  # travels; .wiki/runs/ does not
+        keys = ("run_id", "verdict", "outcome", "reason", "counts", "items", "model_calls")
+        print(json.dumps({k: data.get(k) for k in (*keys, "wall_seconds")}))
+        return code
+
+    def refuse(reason: str) -> int:
+        """A plan that cannot be applied, or an apply with no reviewed plan: exit 2, nothing
+        changed."""
+        errored.append({"kind": "usage", "reason": reason})
+        print(f"wiki-weaver: {reason}", file=sys.stderr)
+        return done(rs.EXIT_USAGE)
 
     try:
         run_id, run_dir = new_run_dir(wiki_runs(corpus), "reweave")
@@ -652,8 +864,10 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
             return done()
         if msg:
             print(f"wiki-weaver: {msg}", file=sys.stderr)
+            warnings.append(f"recovered what a run that died left: {msg}")
         scaffold(corpus)
         commit_pending(corpus, "chore: snapshot before reweave")
+        state["touched"] = True
         if no_corrections:
             gone = sorted(rw.read_state(corpus).get("corrections") or {})
             note = "lens/corrections/ was missing from this wiki; it was created empty" + (
@@ -673,22 +887,30 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
             errored.append({"kind": "preflight", "reason": reason})
             print(f"wiki-weaver: {reason}", file=sys.stderr)
             return done()
-        if a.replan and (corpus / rw.PLAN_REL).exists():
-            (corpus / rw.PLAN_REL).unlink()
+        plan_file = corpus / rw.PLAN_REL
+        if a.replan and (plan_file.exists() or plan_file.is_symlink()):
+            plan_file.unlink()
             _commit_paths(corpus, [rw.PLAN_REL], "reweave: discard the pending plan (--replan)")
             notes.append("--replan: the pending plan was discarded")
         if a.mark_applied:
             paths = rw.mark_applied(corpus, run_id)
             _commit_paths(corpus, paths, "reweave: mark the lens and corrections applied")
             print("wiki-weaver: the current lens and corrections are recorded as applied")
-            verdict = "marked"
+            state["verdict"] = "marked"
             return done()
         prev_text = (
             Path(a.previous_lens).expanduser().read_text(encoding="utf-8")
             if a.previous_lens
             else None
         )
-        pending = rw.load_plan(corpus) is not None
+        try:
+            plan = rw.load_plan(corpus)
+        except rw.PlanError as e:
+            return refuse(rw.plan_error_message(e))
+        stale = rw.stale_reasons(corpus, plan) if plan is not None else []
+        if plan is not None and stale:
+            return refuse(rw.stale_message(plan, stale))
+        pending = plan is not None
         if prev_text is None and not pending and not rw.has_baseline(corpus):
             if not page_files(corpus):
                 paths = rw.mark_applied(corpus, run_id, how="empty wiki")
@@ -697,25 +919,26 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
                     "no baseline: the wiki has no pages, so its lens is recorded as applied"
                 )
                 print("wiki-weaver: nothing to do (an empty wiki; its lens is now the baseline)")
+                state["verdict"] = "empty"
                 return done(rs.EXIT_EMPTY)
-            reason = (
+            return refuse(
                 "no baseline: reweave does not know which lens this wiki was built under. Run "
                 "`wiki-weaver reweave --mark-applied` with that lens in place (then edit the lens "
                 "and run again), or pass --previous-lens FILE"
             )
-            errored.append({"kind": "usage", "reason": reason})
-            print(f"wiki-weaver: {reason}", file=sys.stderr)
-            return done(rs.EXIT_USAGE)
         found = rw.detect_all(corpus, prev_text)
         triggers[:] = [t.brief() for t in found]
         if not found and not pending:
             print("wiki-weaver: nothing to do (the wiki is in line with its lens and corrections)")
+            state["verdict"] = "empty"
             return done()
+        if not pending and not a.dry_run and not a.yes:
+            return refuse(rw.NO_REVIEWED_PLAN)
         for t in found:
             print(f"wiki-weaver: {t.title}", file=sys.stderr)
         if pending:
             print("wiki-weaver: a plan is pending in .wiki/reweave/plan.json", file=sys.stderr)
-        finish("in_progress")
+        rs.write(run_dir / "result.json", record("in_progress"))
         params = {
             "run_dir": str(run_dir),
             "dry_run": "1" if a.dry_run else "0",
@@ -723,45 +946,50 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
             "previous_lens": str(Path(a.previous_lens).expanduser().resolve())
             if a.previous_lens
             else "-",
+            "yes": "1" if a.yes else "0",
         }
         rc = run_graph(
-            "reweave", corpus, params, run_dir / "engine", log_file=run_dir / "engine.log"
+            "reweave",
+            corpus,
+            params,
+            run_dir / "engine",
+            log_file=run_dir / "engine.log",
+            own_group=True,
         )
         trace = _trace(run_dir / "engine")
         if rc != 0 or any(
             t.get("status") != "success" for t in trace if t.get("node_id") == "stop"
         ):
-            fatal = _engine_git_fatal(run_dir / "engine", trace)
-            cause = f": {fatal}" if fatal else ""
+            why = _reweave_stop_reason(run_dir, trace, rc)
             errored.append(
                 {
                     "kind": "engine",
-                    "reason": f"engine run failed (exit {rc}){cause}; see {run_dir}/engine.log",
+                    "reason": f"engine stopped: {why} (logs: .wiki/runs/{run_id}/engine.log)",
                 }
             )
-        mode = (rw.jread(run_dir / "options.json", {}) or {}).get("mode")
+        _recover_after(corpus, errored, warnings)
+        state["mode"] = (rw.jread(run_dir / "options.json", {}) or {}).get("mode")
         rec = rw.jread(run_dir / "record.json", {}) or {}
         if rec.get("lint_new"):
+            n = rec.get("lint_new_count") or len(rec["lint_new"])
             errored.append(
                 {
                     "kind": "lint",
-                    "reason": f"{len(rec['lint_new'])} new lint error(s); the baseline holds: {rec['lint_new'][0]}",
+                    "reason": f"{n} new lint error(s) since the plan was made; the baseline holds "
+                    f"until they are fixed: {rec['lint_new'][0]}",
                 }
             )
-        rows = jlines(run_dir / "changes.jsonl")
-        if mode == "nothing":
-            verdict = "empty"
-        elif a.dry_run and mode in ("plan", "planned"):
-            verdict = "planned"
-        elif not rows and rec.get("baseline_advanced"):
-            verdict = "recorded"
         return done()
     except BaseException as exc:
-        errored.append(
-            {"kind": "interrupted", "reason": f"reweave interrupted: {type(exc).__name__}: {exc}"}
-        )
+        with contextlib.suppress(ValueError):  # finish the cleanup; the caller restores them
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+        why = "SIGTERM" if isinstance(exc, Terminated) else f"{type(exc).__name__}: {exc}"
+        errored.append({"kind": "interrupted", "reason": f"reweave interrupted: {why}"})
+        if state["touched"]:
+            _recover_after(corpus, errored, warnings)
         if run_dir is not None:
-            finish("final")
+            done(rs.EXIT_ERRORED)
         if isinstance(exc, Exception):
             print(f"wiki-weaver: {exc}", file=sys.stderr)
             return rs.EXIT_ERRORED
@@ -996,7 +1224,8 @@ def build_parser() -> argparse.ArgumentParser:
             "Plan what a changed lens.md or a new or changed standing correction "
             "(lens/corrections/) calls for on the existing pages, then build and edit pages from "
             "what the wiki already holds, verified like any write, under the ingest lock. "
-            "Writes .wiki/reweave/plan.md; --dry-run stops there."
+            "Writes .wiki/reweave/plan.md; --dry-run stops there. A run applies only a plan "
+            "made by an earlier --dry-run (or plans and applies in one go with --yes)."
         ),
     )
     s.add_argument("--wiki", default=".", help="wiki directory (default: .)")
@@ -1008,7 +1237,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument(
         "--sources", action="store_true", help="also gather matching lines from raw _sources/"
     )
-    s.add_argument("--replan", action="store_true", help="discard a pending plan and plan again")
+    s.add_argument(
+        "--replan",
+        action="store_true",
+        help="discard a pending plan and plan again (with --dry-run, or --yes)",
+    )
+    s.add_argument(
+        "--yes",
+        action="store_true",
+        help="plan and apply in one run, unreviewed (without it a run applies only a plan "
+        "made by an earlier --dry-run)",
+    )
     s.add_argument(
         "--mark-applied",
         action="store_true",

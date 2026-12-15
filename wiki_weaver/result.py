@@ -19,6 +19,9 @@ EXIT_USAGE = 2
 EXIT_EMPTY = 3
 EXIT_BLOCKED = 4
 EXIT_FAILED = 5
+# reweave only: some items applied, others failed or left pending, so the wiki is part-applied
+# and its baseline holds. Ingest keeps exit 0 for its `partial` (contract clause 10).
+EXIT_PARTIAL = 6
 EXIT_LOCKED = 75
 
 

@@ -16,6 +16,7 @@ import pytest
 from rwfix import LENS, LENS_NEW, add_soil_walk, fake_engine, git, make_wiki, snapshot, ww
 
 from wiki_weaver import checks as ck
+from wiki_weaver import result as rs
 from wiki_weaver import reweave as rw
 
 
@@ -28,13 +29,21 @@ def run(w: Path, *args: str, mode: str = "") -> tuple[int, dict]:
     r = ww("reweave", "--wiki", str(w), *args, env=fake_engine(w.parent, mode))
     last = w / rw.LAST_REL
     data = json.loads(last.read_text()) if last.exists() else {}
-    assert r.returncode in (0, 1, 2, 3, 5, 75), r.stderr
+    assert r.returncode in (0, 1, 2, 3, 5, 6, 75), r.stderr
     return r.returncode, data
 
 
 def baseline_then_new_lens(w: Path) -> None:
     assert run(w, "--mark-applied")[0] == 0
     (w / "lens.md").write_text(LENS_NEW)
+
+
+def reviewed(w: Path) -> None:
+    """The baseline, the new lens, and the plan a dry run made for review: a run applies
+    only a reviewed plan."""
+    baseline_then_new_lens(w)
+    code, data = run(w, "--dry-run")
+    assert code == 0 and data["verdict"] == "planned", data
 
 
 def commits(w: Path) -> list[str]:
@@ -160,10 +169,12 @@ def test_the_lens_change_end_to_end(w: Path):
     assert code == 3 and data["verdict"] == "empty" and commits(w) == head
 
 
-def test_one_run_plans_and_applies(w: Path):
+def test_one_run_plans_and_applies_only_with_yes(w: Path):
     baseline_then_new_lens(w)
     code, data = run(w)
-    assert code == 0 and data["verdict"] == "converged"
+    assert code == 2 and "--dry-run" in data["reason"] and data["model_calls"] == 0
+    code, data = run(w, "--yes")
+    assert code == 0 and data["verdict"] == "converged" and data["outcome"] == "applied"
     assert data["model_calls_by_node"] == {"plan": 1, "build": 1, "edit": 1}
 
 
@@ -179,6 +190,7 @@ def test_a_correction_is_applied_to_the_pages_it_affects(w: Path):
         "Fix: remove those remarks; keep the facts around them.\n"
         "Why: silence is not information about a person.\nScope: person pages\n"
     )
+    assert run(w, "--dry-run")[0] == 0
     code, data = run(w)
     assert code == 0 and data["pages_edited"] == ["wren-talbot.md"] and data["history_notes"] == []
     assert "no reply" not in (w / "wren-talbot.md").read_text()
@@ -193,6 +205,7 @@ def test_a_correction_is_applied_to_the_pages_it_affects(w: Path):
     assert run(w)[0] == 3
     # editing the correction applies it again, and finds nothing left to change
     c.write_text(c.read_text() + "Decided 2026-12-07.\n")
+    assert run(w, "--dry-run")[0] == 0
     code, data = run(w)
     assert code == 0 and data["verdict"] == "recorded" and data["pages_edited"] == []
     assert run(w)[0] == 3
@@ -202,9 +215,10 @@ def test_a_correction_is_applied_to_the_pages_it_affects(w: Path):
 
 
 def test_a_failed_item_is_held_the_others_apply_and_a_rerun_retries_it(w: Path):
-    baseline_then_new_lens(w)
+    reviewed(w)
     code, data = run(w, mode="bad-build")
-    assert code == 0 and data["verdict"] == "partial" and data["baseline_advanced"] is False
+    assert code == rs.EXIT_PARTIAL and data["verdict"] == "partial"
+    assert data["baseline_advanced"] is False
     (failed,) = data["failed"]
     assert failed["source"] == "c1" and failed["failure_kind"] == "checks_failed"
     assert any("not found verbatim" in e for e in failed["errors"])
@@ -215,18 +229,19 @@ def test_a_failed_item_is_held_the_others_apply_and_a_rerun_retries_it(w: Path):
     assert rw.applied_lens(w) == LENS  # the baseline holds
     code, data = run(w)  # only the failure runs again
     assert code == 0 and [s["name"] for s in data["sources"]] == ["c1"]
+    assert data["outcome"] == "applied"
     assert data["baseline_advanced"] is True and rw.applied_lens(w) == LENS_NEW
 
 
 def test_a_failed_draft_gets_one_more_attempt(w: Path):
-    baseline_then_new_lens(w)
+    reviewed(w)
     code, data = run(w, mode="bad-build-once")
     assert code == 0 and data["verdict"] == "converged"
     assert data["model_calls_by_node"]["build"] == 2 and (w / "pia-lund.md").exists()
 
 
 def test_a_new_page_with_an_uncited_bullet_goes_back_to_the_builder(w: Path):
-    baseline_then_new_lens(w)
+    reviewed(w)
     code, data = run(w, mode="uncited-once")
     assert code == 0 and data["verdict"] == "converged"
     assert data["model_calls_by_node"]["build"] == 2  # the first draft was refused
@@ -235,7 +250,7 @@ def test_a_new_page_with_an_uncited_bullet_goes_back_to_the_builder(w: Path):
 
 
 def test_a_skipped_replacement_goes_back_to_the_editor_once(w: Path):
-    baseline_then_new_lens(w)
+    reviewed(w)
     code, data = run(w, mode="guard-once")
     assert code == 0 and data["verdict"] == "converged"
     assert data["model_calls_by_node"]["edit"] == 2  # once more, with the guard's reason
@@ -244,7 +259,7 @@ def test_a_skipped_replacement_goes_back_to_the_editor_once(w: Path):
 
 
 def test_a_replacement_skipped_twice_is_listed_in_the_log_and_the_plan(w: Path):
-    baseline_then_new_lens(w)
+    reviewed(w)
     code, data = run(w, mode="guard-always")
     assert code == 0 and data["verdict"] == "converged" and data["baseline_advanced"] is True
     assert data["model_calls_by_node"]["edit"] == 2
@@ -257,7 +272,7 @@ def test_a_replacement_skipped_twice_is_listed_in_the_log_and_the_plan(w: Path):
 
 
 def test_a_matching_line_with_no_decision_goes_back_to_the_editor_once(w: Path):
-    baseline_then_new_lens(w)
+    reviewed(w)
     code, data = run(w, mode="miss-once")
     assert code == 0 and data["verdict"] == "converged"
     assert data["model_calls_by_node"]["edit"] == 2  # once more, with the line named
@@ -267,7 +282,7 @@ def test_a_matching_line_with_no_decision_goes_back_to_the_editor_once(w: Path):
 
 
 def test_a_line_left_undecided_twice_is_listed_not_held(w: Path):
-    baseline_then_new_lens(w)
+    reviewed(w)
     code, data = run(w, mode="miss-always")
     assert code == 0 and data["verdict"] == "converged" and data["baseline_advanced"] is True
     assert data["model_calls_by_node"]["edit"] == 2
@@ -279,7 +294,7 @@ def test_a_line_left_undecided_twice_is_listed_not_held(w: Path):
 
 
 def test_a_kept_line_is_a_decision(w: Path):
-    baseline_then_new_lens(w)
+    reviewed(w)
     code, data = run(w, mode="keep-kettle")
     assert code == 0 and data["verdict"] == "converged"
     assert data["model_calls_by_node"]["edit"] == 1
@@ -290,7 +305,7 @@ def test_a_kept_line_is_a_decision(w: Path):
 def test_a_new_page_that_leaves_out_a_month_of_its_material_goes_back_once(w: Path):
     """The page cites March only; most of Pia's material cites a February source."""
     add_soil_walk(w)
-    baseline_then_new_lens(w)
+    reviewed(w)
     code, data = run(w)
     assert code == 0 and data["verdict"] == "converged"
     assert data["model_calls_by_node"]["build"] == 2  # sent back once, then reported
@@ -305,7 +320,7 @@ def test_a_new_page_that_leaves_out_a_month_of_its_material_goes_back_once(w: Pa
 
 def test_a_page_sent_back_for_a_month_can_cover_it(w: Path):
     add_soil_walk(w)
-    baseline_then_new_lens(w)
+    reviewed(w)
     code, data = run(w, mode="wide-on-retry")
     assert code == 0 and data["verdict"] == "converged"
     assert data["model_calls_by_node"]["build"] == 2
@@ -316,9 +331,9 @@ def test_a_page_sent_back_for_a_month_can_cover_it(w: Path):
 
 
 def test_an_editor_that_edits_pages_itself_is_reverted_and_held(w: Path):
-    baseline_then_new_lens(w)
+    reviewed(w)
     code, data = run(w, mode="edit-pages")
-    assert code == 0 and data["verdict"] == "partial"
+    assert code == rs.EXIT_PARTIAL and data["verdict"] == "partial"
     assert data["failed"][0]["source"] == "e1"
     assert "wrote outside .wiki/work/" in data["failed"][0]["errors"][0]
     assert "not on the team list" in (w / "source-2031-03-04-kettle-planning.md").read_text()
@@ -328,22 +343,19 @@ def test_an_editor_that_edits_pages_itself_is_reverted_and_held(w: Path):
 def test_a_planner_that_gives_no_plan_stops_the_run(w: Path):
     baseline_then_new_lens(w)
     before = snapshot(w)
-    code, data = run(w, mode="planner-junk")
+    code, data = run(w, "--dry-run", mode="planner-junk")
     assert code == 1 and data["errored"][0]["kind"] == "engine"
-    assert rw.load_plan(w) is None
-    assert {k for k in snapshot(w).keys() - before.keys() if not k.startswith(".wiki/work/")} <= {
-        rw.LAST_REL
-    }
-    code, data = run(w)  # the next run clears the dead run's scratch and plans
-    assert code == 0 and data["verdict"] == "converged"
+    assert rw.load_plan(w) is None and not (w / ".wiki" / "work").exists()  # recovered
+    assert snapshot(w).keys() - before.keys() <= {rw.LAST_REL}
+    code, data = run(w, "--dry-run")  # the next run plans
+    assert code == 0 and data["verdict"] == "planned"
 
 
 # ---------------------------------------------------------------- plan review
 
 
 def test_a_reviewed_plan_runs_as_reviewed(w: Path):
-    baseline_then_new_lens(w)
-    run(w, "--dry-run")
+    reviewed(w)
     plan = rw.load_plan(w)
     plan["items"][0].update(status="skipped", reason="not now")
     plan["dropped"][0]["item"]["duplicate_ok"] = True  # keep ivo-marsh after all
@@ -354,14 +366,17 @@ def test_a_reviewed_plan_runs_as_reviewed(w: Path):
 
 
 def test_replan_and_a_stale_plan(w: Path):
-    baseline_then_new_lens(w)
-    run(w, "--dry-run")
+    reviewed(w)
     first = rw.load_plan(w)["plan_id"]
+    assert run(w, "--replan")[0] == 2  # it plans again only for review, or with --yes
     run(w, "--dry-run", "--replan")
     second = rw.load_plan(w)["plan_id"]
     assert second != first
     (w / "lens.md").write_text(LENS_NEW.replace("Gurkaran", "Gurkaran Singh"))
-    code, _ = run(w, "--dry-run")  # nothing of it applied: planned again for the new lens
+    code, data = run(w, "--dry-run")  # a stale plan is never replaced silently, even dry
+    assert code == 2 and "lens.md changed" in data["reason"] and "--replan" in data["reason"]
+    assert rw.load_plan(w)["plan_id"] == second
+    code, _ = run(w, "--dry-run", "--replan")
     assert code == 0 and rw.load_plan(w)["plan_id"] not in (first, second)
     assert "Gurkaran Singh" in rw.load_plan(w)["lens_text"]
 
@@ -421,7 +436,7 @@ def test_an_item_killed_mid_way_is_recovered_and_finished(w: Path, tmp_path: Pat
     git(w, "commit", "-qam", "new lens")
     rd = tmp_path / "killed-run"
     rd.mkdir()
-    assert step(w, "rw_begin", rd, str(rd), "0", "0", "-") == "plan"
+    assert step(w, "rw_begin", rd, str(rd), "0", "0", "-", "1") == "plan"  # --yes
     assert step(w, "rw_plan_next", rd) == "plan"
     fake_models.plan(w)
     assert step(w, "rw_plan_take", rd) == "next"
