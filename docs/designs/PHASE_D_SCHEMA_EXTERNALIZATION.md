@@ -101,6 +101,22 @@ substitution contract for `inner.dot` (it must still reference `$source_path`, `
 `$schema_path`, `$convergence_rubric`, `$validate_cmd`, `$validation_report`, `$max_cycles`,
 `$source_id` — the engine substitutes them). Most projects override **only `schema.md`**.
 
+Quoting compatibility: scalar path tokens in `tool_command` may be bare, single-quoted
+(`cat '$touched_manifest'`), or double-quoted (DOT spelling
+`tool_command="test -s \"$touched_manifest\""`). The builder preserves these shell-word
+contexts, including quoted prefixes/suffixes, rather than nesting shell quotes inside
+the author's quotes. Prompts receive DOT-escaped path text, not shell quoting.
+Backslash-escaped build-time tokens fail explicitly rather than silently producing
+a different command. Commands combining build-time tokens with `$(`, backticks,
+or `<<` now fail explicitly: the shell-word scanner cannot safely substitute
+inside nested command substitutions or heredocs. This conservative check also
+rejects quoted literal occurrences of those markers. These forms could work with
+ordinary paths under the original raw replacement, so this is a compatibility
+limitation, not full custom-template compatibility. Move such logic into an
+external script and pass paths as arguments. Commands without build-time tokens
+remain unchanged. This is not a general shell-script parser or sandbox; nested
+interpreters still require their own argument boundaries.
+
 ---
 
 ## 4. Engine load-with-fallback

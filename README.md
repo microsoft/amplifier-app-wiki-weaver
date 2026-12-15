@@ -222,6 +222,20 @@ properties, aliases), then renders. Flags:
 | `--group-by <field>` | Frontmatter field to group the sidebar nav by (default: `type`). |
 | `--skip-index` | Reuse the existing `.wiki/index/` files instead of rebuilding them. |
 
+### Page HTML policy
+
+The dashboard sanitizes **final rendered page HTML** with `nh3`, after Markdown
+and wikilink conversion. Headings, lists, tables, fenced/inline code, images, and
+`class="wl"` / `data-p` navigation survive. Links allow `http`, `https`, `mailto`,
+and relative/fragment URLs; `javascript`/`data` URLs, event handlers, scripts,
+inline styles, forms, SVG/MathML, and active embeds are removed. The dashboard's
+own navigation script remains enabled. Images and links can still reference
+external resources; sanitization is not a network/privacy sandbox.
+
+Owner `custom.css` remains trusted and verbatim. Both consumer `enrichment_css`
+and `enrichment_data` go through the `tinycss2` CSS sanitizer (no `@import`,
+`@charset`, off-origin `url()`, or raw `<` style-tag breakout).
+
 ### Theming
 
 The default look is **Almanac**: a warm-paper light theme plus an "Almanac Night" dark variant that

@@ -336,10 +336,13 @@ class TestBuildDotByteIdentical:
         assert 'llm_model="claude-haiku-4-5"' in dot, (
             "feedback node should use the resolved haiku model"
         )
-        # No $-var tokens should remain unsubstituted.
-        assert "$source_path" not in dot
-        assert "$wiki_dir" not in dot
-        assert "$schema_path" not in dot
+        # Documentation comments keep their template tokens; attributes do not.
+        from amplifier_module_loop_pipeline.dot_parser import parse_dot
+
+        prompt = parse_dot(dot).nodes["ingest"].prompt
+        assert "$source_path" not in prompt
+        assert "$wiki_dir" not in prompt
+        assert "$schema_path" not in prompt
 
     def test_default_policy_dot_source_id_substituted(self, tmp_path: Path) -> None:
         """source_id token is substituted into the DOT (no $source_id remaining)."""
@@ -347,7 +350,9 @@ class TestBuildDotByteIdentical:
         src = _make_source(tmp_path)
         policy = load_policy(wiki)
         dot = build_dot(src, wiki, policy, source_id="")
-        assert "$source_id" not in dot
+        from amplifier_module_loop_pipeline.dot_parser import parse_dot
+
+        assert "$source_id" not in parse_dot(dot).nodes["ingest"].prompt
 
     def test_default_policy_no_config_in_validate_cmd(self, tmp_path: Path) -> None:
         """Default policy must NOT inject --config into validate_cmd."""

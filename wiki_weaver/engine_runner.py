@@ -357,6 +357,148 @@ def _substitute_models(dot_text: str, policy: WikiPolicy) -> str:
     return dot_text
 
 
+def _quote_inner_arg(value: str) -> str:
+    """Quote one shell argument, keeping engine interpolation out of its data.
+
+    The engine scans parsed commands for $context tokens even inside shell
+    quotes. Separate literal dollars from adjacent text with shell concatenation
+    so that second pass cannot reinterpret a filename as a context reference.
+    Separating backslashes also avoids recursive engine decoding of \\n / \\t.
+    """
+    parts = re.split(r"([$\\])", value)
+    return "".join(shlex.quote(part) for part in parts if part) or "''"
+
+
+def _substitute_inner_command(
+    command: str, values: dict[str, str], commands: dict[str, str]
+) -> str:
+    """Preserve bare/single-/double-quoted scalar tokens in ordinary shell words.
+
+    This tracks shell word quotes, not nested interpreters, heredocs, or the
+    full shell grammar. Custom scripts that interpret substituted data as code
+    still need their own argument boundary; this is not a shell sandbox.
+    """
+    variable = re.compile(r"\$[A-Za-z_][A-Za-z_0-9]*")
+    all_values = values | commands
+    if not any(token[0] in all_values for token in variable.finditer(command)):
+        return command  # No build-time tokens: preserve custom command bytes.
+    # Decode only DOT's template escapes, in ONE pass, before tracking shell
+    # quotes. The complete command is DOT-encoded once after substitution.
+    escapes = {"\\": "\\", '"': '"', "n": "\n", "t": "\t"}
+    command = re.sub(r'\\([\\"nt])', lambda m: escapes[m[1]], command)
+    # Conservatively reject entire commands combining build-time tokens with
+    # nested-shell syntax, even when a marker might be quoted literal text.
+    # Quote tracking below cannot safely identify which interpreter owns it.
+    # Check the TEMPLATE only, never data inserted from a filename.
+    if any(marker in command for marker in ("$(", "`", "<<")):
+        raise ValueError(
+            "Unsupported nested shell syntax with inner template tokens in "
+            "tool_command: command substitutions, backticks, and heredocs "
+            "require an external script receiving quoted path arguments"
+        )
+    quote = ""
+    result: list[str] = []
+    pos = 0
+    at_word_start = True
+    while pos < len(command):
+        char = command[pos]
+        token = variable.match(command, pos)
+        if token and (token[0] in values or token[0] in commands):
+            if token[0] in commands and not quote:
+                fragment = commands[token[0]]
+            else:
+                value = all_values[token[0]]
+                fragment = _quote_inner_arg(value)
+                if quote and fragment != value:
+                    # Close/reopen the surrounding quote, preserving adjacent
+                    # prefix/suffix text as part of the SAME shell argument.
+                    fragment = quote + fragment + quote
+            result.append(fragment)
+            pos = token.end()
+            at_word_start = False
+            continue
+        if char == "\\" and quote != "'":
+            escaped_token = variable.match(command, pos + 1)
+            if escaped_token and escaped_token[0] in all_values:
+                raise ValueError(
+                    "Backslash-escaped inner template token in tool_command"
+                )
+            pair = command[pos : pos + 2]
+            result.append(pair)
+            pos += 2
+            # POSIX sh deletes backslash-newline before tokenization, leaving word state unchanged.
+            if pair != "\\\n":
+                at_word_start = False
+            continue
+        if not quote and command[pos : pos + 2] == "$'":
+            raise ValueError(
+                "Unsupported ANSI-C quoting ($'...') with inner template tokens in "
+                "tool_command: use standard quotes or an external script"
+            )
+        if not quote and at_word_start and char == "#":
+            newline = command.find("\n", pos)
+            if newline == -1:
+                result.append(command[pos:])
+                break
+            result.append(command[pos : newline + 1])
+            pos = newline + 1
+            at_word_start = True
+            continue
+        if char in ("'", '"'):
+            if not quote:
+                quote = char
+            elif quote == char:
+                quote = ""
+        result.append(char)
+        pos += 1
+        at_word_start = not quote and char in " \t\n;&|()"
+    return _dot_escape_prompt("".join(result))
+
+
+def _substitute_inner_dot(
+    dot: str, values: dict[str, str], commands: dict[str, str]
+) -> str:
+    """Fill inner templates without confusing DOT strings and shell arguments.
+
+    Custom inner.dot files historically allowed author-quoted scalar tokens.
+    Keep those quotes meaningful instead of nesting shlex.quote inside them.
+    Other attributes (especially prompts) get scalar text, not shell quoting.
+    """
+    prompt_values = {
+        key: _dot_escape_prompt(value) for key, value in (values | commands).items()
+    }
+    variable = re.compile(r"\$[A-Za-z_][A-Za-z_0-9]*")
+    # Consume comments and whole quoted attributes before looking for bare
+    # tokens. A prompt can itself contain 'tool_command=\"...\"'; that is data,
+    # not a nested shell attribute. Never substitute data into DOT comments.
+    ws_or_comment = r"(?>(?:\s|//[^\n]*|/\*(?:[^*]|\*(?!/))*\*/)*)"
+    parts = re.compile(
+        r"(?P<comment>//[^\n]*|/\*(?:[^*]|\*(?!/))*\*/)"
+        rf'|(?:(?:"(?P<qattribute>[^"\\]*)"|(?P<attribute>[A-Za-z_][A-Za-z_0-9.]*)){ws_or_comment}={ws_or_comment})?"(?P<value>(?:\\.|[^"\\])*)"'
+        r"|\$[A-Za-z_][A-Za-z_0-9]*",
+        re.DOTALL,
+    )
+
+    def replace(part: re.Match[str]) -> str:
+        if part.group("comment") is not None:
+            return part.group()
+        attr_name = part.group("attribute") or part.group("qattribute")
+        if attr_name == "tool_command":
+            val_start = part.start("value") - part.start()
+            return (
+                part.group()[:val_start]
+                + _substitute_inner_command(part.group("value"), values, commands)
+                + '"'
+            )
+        # One pass over ORIGINAL tokens only: a literal $wiki_dir in a source
+        # filename must not become a second substitution or a regex backref.
+        return variable.sub(
+            lambda token: prompt_values.get(token.group(), token.group()), part.group()
+        )
+
+    return parts.sub(replace, dot)
+
+
 def build_dot(
     source_path: Path,
     wiki_dir: Path,
@@ -371,8 +513,8 @@ def build_dot(
     a folder sub-pipeline without requiring build_dot injection).
 
     ``policy`` — the resolved WikiPolicy for this wiki (from load_policy).
-    Default policy (no project policy/ dir) produces byte-identical output
-    to the pre-Phase-D code that used module-level constants.
+    Values are encoded for their attribute context: DOT strings for prompts,
+    and shell arguments inside DOT strings for tool commands.
 
     ``source_id`` is the stable id the CLI assigned to this source BEFORE
     ingest (Fix 3). It is injected as ``$source_id`` so the ingest node uses
@@ -397,24 +539,23 @@ def build_dot(
     # block -- NOT settable per-node from wiki-weaver) re-verifying a 48-page
     # wiki and never rendered a verdict, falsely quarantining 4/25 sources.
     touched_manifest = touched_manifest_path(wiki_dir)
-    validate_cmd = (
-        f"{sys.executable} {VALIDATE_PY} {wiki_dir} --out {validation_report}"
-    )
+    validate_args = [
+        sys.executable,
+        str(VALIDATE_PY),
+        str(wiki_dir),
+        "--out",
+        str(validation_report),
+    ]
     # Append --config when the wiki supplies a project validator config so that
     # the in-pipeline validate node uses the same constants as cmd_lint.
     if policy.validator_config_path is not None:
-        validate_cmd += f" --config {policy.validator_config_path}"
-
-    normalize_cmd = f"{sys.executable} {NORMALIZE_PY} {wiki_dir}"
-    footnotes_cmd = f"{sys.executable} {FOOTNOTES_PY} {wiki_dir}"
-    normalize_unicode_cmd = f"{sys.executable} {NORMALIZE_UNICODE_PY} {wiki_dir}"
+        validate_args += ["--config", str(policy.validator_config_path)]
 
     substitutions = {
         "$source_path": str(source_path),
         "$wiki_dir": str(wiki_dir),
         "$validation_report": str(validation_report),
-        # Schema / rubric: project override or engine default (byte-identical
-        # for default wikis because policy defaults == the original constants).
+        # Schema / rubric: project override or engine default.
         "$schema_path": str(policy.schema_path),
         # assess uses the PER-SOURCE convergence rubric, NOT the whole-corpus
         # eval rubric (which would vote `refine` forever on a single article).
@@ -422,16 +563,24 @@ def build_dot(
         # $rubric_path retained for any eval-grading reuse; no longer referenced
         # by the inner pipeline's assess node (kept reserved for the eval grader).
         "$rubric_path": str(RUBRIC_PATH),
-        "$normalize_cmd": normalize_cmd,
-        "$footnotes_cmd": footnotes_cmd,
-        "$normalize_unicode_cmd": normalize_unicode_cmd,
-        "$validate_cmd": validate_cmd,
         "$touched_manifest": str(touched_manifest),
         "$max_cycles": str(policy.max_cycles),
         "$source_id": str(source_id),
     }
-    for var, value in substitutions.items():
-        dot = dot.replace(var, value)
+    command_args = {
+        "$normalize_cmd": [sys.executable, str(NORMALIZE_PY), str(wiki_dir)],
+        "$footnotes_cmd": [sys.executable, str(FOOTNOTES_PY), str(wiki_dir)],
+        "$normalize_unicode_cmd": [
+            sys.executable,
+            str(NORMALIZE_UNICODE_PY),
+            str(wiki_dir),
+        ],
+        "$validate_cmd": validate_args,
+    }
+    commands = {
+        key: " ".join(_quote_inner_arg(arg) for arg in args)
+        for key, args in command_args.items()
+    }
 
     # Apply per-node provider / model overrides from policy.
     #
@@ -443,7 +592,9 @@ def build_dot(
     #   - per-stage overrides from wiki.config.yaml take effect.
     dot = _substitute_models(dot, policy)
 
-    return dot
+    # Substitute model defaults before inserting path text, which can itself
+    # contain strings resembling model attributes.
+    return _substitute_inner_dot(dot, substitutions, commands)
 
 
 # --------------------------------------------------------------------------
