@@ -902,6 +902,47 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
         if msg:
             print(f"wiki-weaver: {msg}", file=sys.stderr)
             warnings.append(f"recovered what a run that died left: {msg}")
+        # Every refusal is decided before the run touches the wiki: a refused run neither
+        # scaffolds nor commits the owner's pending work (code review M9). Any other run does
+        # both first, as before, so that recovery takes its own writes back to a HEAD that
+        # holds that work.
+        missing = rw.missing_index_pages(corpus)
+        if missing:
+            reason = (
+                f"index.md links to {len(missing)} page(s) not in this wiki ({', '.join(missing[:5])}): "
+                "reweave needs the whole wiki, not the pages one job carries"
+            )
+            errored.append({"kind": "preflight", "reason": reason})
+            print(f"wiki-weaver: {reason}", file=sys.stderr)
+            return done()
+        prev_text = (
+            Path(a.previous_lens).expanduser().read_text(encoding="utf-8")
+            if a.previous_lens
+            else None
+        )
+        plan, found, empty_wiki = None, [], False
+        if not a.mark_applied:
+            if not a.replan:  # --replan discards the pending plan, whatever it holds
+                try:
+                    plan = rw.load_plan(corpus)
+                except rw.PlanError as e:
+                    return refuse(rw.plan_error_message(e))
+                stale = rw.stale_reasons(corpus, plan) if plan is not None else []
+                if plan is not None and stale:
+                    return refuse(rw.stale_message(plan, stale))
+            if prev_text is None and plan is None and not rw.has_baseline(corpus):
+                if page_files(corpus):
+                    return refuse(
+                        "no baseline: reweave does not know which lens this wiki was built under. "
+                        "Run `wiki-weaver reweave --mark-applied` with that lens in place (then "
+                        "edit the lens and run again), or pass --previous-lens FILE"
+                    )
+                empty_wiki = True
+            else:
+                found = rw.detect_all(corpus, prev_text)
+                triggers[:] = [t.brief() for t in found]
+                if found and plan is None and not a.dry_run and not a.yes:
+                    return refuse(rw.NO_REVIEWED_PLAN)
         scaffold(corpus)
         commit_pending(corpus, "chore: snapshot before reweave")
         state["touched"] = True
@@ -915,15 +956,6 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
             )
             notes.append(note)
             print(f"wiki-weaver: {note}", file=sys.stderr)
-        missing = rw.missing_index_pages(corpus)
-        if missing:
-            reason = (
-                f"index.md links to {len(missing)} page(s) not in this wiki ({', '.join(missing[:5])}): "
-                "reweave needs the whole wiki, not the pages one job carries"
-            )
-            errored.append({"kind": "preflight", "reason": reason})
-            print(f"wiki-weaver: {reason}", file=sys.stderr)
-            return done()
         plan_file = corpus / rw.PLAN_REL
         if a.replan and (plan_file.exists() or plan_file.is_symlink()):
             plan_file.unlink()
@@ -935,42 +967,18 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
             print("wiki-weaver: the current lens and corrections are recorded as applied")
             state["verdict"] = "marked"
             return done()
-        prev_text = (
-            Path(a.previous_lens).expanduser().read_text(encoding="utf-8")
-            if a.previous_lens
-            else None
-        )
-        try:
-            plan = rw.load_plan(corpus)
-        except rw.PlanError as e:
-            return refuse(rw.plan_error_message(e))
-        stale = rw.stale_reasons(corpus, plan) if plan is not None else []
-        if plan is not None and stale:
-            return refuse(rw.stale_message(plan, stale))
+        if empty_wiki:
+            paths = rw.mark_applied(corpus, run_id, how="empty wiki")
+            _commit_paths(corpus, paths, "reweave: an empty wiki starts in line with its lens")
+            notes.append("no baseline: the wiki has no pages, so its lens is recorded as applied")
+            print("wiki-weaver: nothing to do (an empty wiki; its lens is now the baseline)")
+            state["verdict"] = "empty"
+            return done(rs.EXIT_EMPTY)
         pending = plan is not None
-        if prev_text is None and not pending and not rw.has_baseline(corpus):
-            if not page_files(corpus):
-                paths = rw.mark_applied(corpus, run_id, how="empty wiki")
-                _commit_paths(corpus, paths, "reweave: an empty wiki starts in line with its lens")
-                notes.append(
-                    "no baseline: the wiki has no pages, so its lens is recorded as applied"
-                )
-                print("wiki-weaver: nothing to do (an empty wiki; its lens is now the baseline)")
-                state["verdict"] = "empty"
-                return done(rs.EXIT_EMPTY)
-            return refuse(
-                "no baseline: reweave does not know which lens this wiki was built under. Run "
-                "`wiki-weaver reweave --mark-applied` with that lens in place (then edit the lens "
-                "and run again), or pass --previous-lens FILE"
-            )
-        found = rw.detect_all(corpus, prev_text)
-        triggers[:] = [t.brief() for t in found]
         if not found and not pending:
             print("wiki-weaver: nothing to do (the wiki is in line with its lens and corrections)")
             state["verdict"] = "empty"
             return done()
-        if not pending and not a.dry_run and not a.yes:
-            return refuse(rw.NO_REVIEWED_PLAN)
         for t in found:
             print(f"wiki-weaver: {t.title}", file=sys.stderr)
         if pending:

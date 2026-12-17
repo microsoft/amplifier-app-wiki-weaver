@@ -161,7 +161,10 @@ def test_i6_a_plan_path_outside_the_wiki_is_refused(w: Path, field: str, how: st
     rw.save_plan(w, plan)
     code, data, out = run(w)
     assert code == 2 and field in data["errored"][0]["reason"], out
-    assert not (w.parent / "escaped.md").exists() and clean(w)
+    assert not (w.parent / "escaped.md").exists() and not (w / ".wiki" / "work").exists()
+    # the run left nothing of its own; the hand edit stays uncommitted, as a refused run
+    # commits nothing (M9)
+    assert git(w, "status", "--porcelain") == f" M {rw.PLAN_REL}\n"
     assert run(w, "--dry-run", "--replan")[0] == 0  # nothing is bricked
     code, data, out = run(w)
     assert code == 0 and data["outcome"] == "applied", out
@@ -615,6 +618,82 @@ def test_m8_reweave_names_the_encoding_of_every_text_file_it_reads_or_writes():
         for name in ("reweave.py", "reweave_steps.py")
     }
     assert found == {"reweave.py": [], "reweave_steps.py": []}
+
+
+# ---------------------------------------------------------------- M9: a refused run
+
+
+def head(w: Path) -> str:
+    return git(w, "rev-parse", "HEAD").strip()
+
+
+def broken_plan(w: Path) -> None:
+    """A reviewed plan, then one trailing comma in plan.json (the acceptance check's)."""
+    planned(w)
+    p = w / rw.PLAN_REL
+    p.write_text(p.read_text().rstrip("\n")[:-1].rstrip() + ",\n}\n")
+
+
+def stale_plan(w: Path) -> None:
+    planned(w)
+    (w / "lens.md").write_text(LENS_NEW.replace("Gurkaran", "Gurkaran Singh"))
+
+
+def no_reviewed_plan(w: Path) -> None:
+    assert run(w, "--mark-applied")[0] == 0
+    (w / "lens.md").write_text(LENS_NEW)
+
+
+def no_baseline(w: Path) -> None:
+    ivo = w / "ivo.md"
+    ivo.write_text(ivo.read_text() + "An edit of the owner's, not committed yet.\n")
+
+
+def partial_wiki(w: Path) -> None:
+    assert run(w, "--mark-applied")[0] == 0
+    (w / "ivo.md").unlink()  # a job that carries part of the wiki: index.md links ivo.md
+
+
+@pytest.mark.parametrize(
+    ("setup", "want", "kind"),
+    [
+        (broken_plan, rs.EXIT_USAGE, "usage"),
+        (stale_plan, rs.EXIT_USAGE, "usage"),
+        (no_reviewed_plan, rs.EXIT_USAGE, "usage"),
+        (no_baseline, rs.EXIT_USAGE, "usage"),
+        (partial_wiki, rs.EXIT_ERRORED, "preflight"),
+    ],
+)
+def test_m9_a_refused_run_neither_scaffolds_nor_commits(w: Path, setup, want: int, kind: str):
+    """Scaffold and the snapshot commit ran before the refusals, so a refused run changed the
+    wiki anyway: the corrupt-plan acceptance check committed the broken plan.json (`chore:
+    scaffold wiki`), and a partial job's missing pages would go in as deletions. A refused
+    run now makes no commit, leaves the owner's uncommitted changes as they were, and does
+    not scaffold (READING.md, which scaffold puts back, stays gone)."""
+    setup(w)
+    git(w, "rm", "-q", "READING.md")
+    git(w, "commit", "-qm", "no READING.md")
+    status, before = git(w, "status", "--porcelain"), head(w)
+    assert status.strip()  # the owner's change, uncommitted
+    code, data, out = run(w)
+    assert code == want and data["errored"][0]["kind"] == kind, out
+    assert head(w) == before, git(w, "log", "--format=%s", f"{before}..HEAD")
+    assert git(w, "status", "--porcelain") == status
+    assert not (w / "READING.md").exists() and data["model_calls"] == 0
+
+
+def test_m9_a_run_that_goes_on_still_scaffolds_and_commits_the_owners_work_first(w: Path):
+    """The other side: a run that goes on scaffolds and commits the owner's pending work
+    before it writes anything, so recovery never takes the owner's edits back."""
+    assert run(w, "--mark-applied")[0] == 0
+    git(w, "rm", "-q", "READING.md")
+    git(w, "commit", "-qm", "no READING.md")
+    no_baseline(w)  # an uncommitted edit of ivo.md
+    (w / "lens.md").write_text(LENS_NEW)
+    code, data, out = run(w, "--dry-run")
+    assert code == 0 and data["outcome"] == "planned", out
+    assert (w / "READING.md").exists() and clean(w)
+    assert git(w, "log", "-1", "--format=%s", "--", "ivo.md").startswith("chore: ")
 
 
 # ---------------------------------------------------------------- around the findings
