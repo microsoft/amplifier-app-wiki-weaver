@@ -16,6 +16,10 @@ the corpus and writes what its box node writes; WW_FAKE_MODE (comma-separated) c
                      soil walk (tests/rwfix.py add_soil_walk)
     rewrite-other    the editor also rewrites a line no pattern matches and adds an uncited
                      line after the one it fixes (the guards skip both)
+    copy-bad-quote   the builder copies a quote that stands on ivo.md but is not in its source
+    orphan-in-build  the builder starts a process (as a model's tool call would) that writes
+                     orphan-late.md into the wiki 5 s later, records its PID in ../orphan.pid,
+                     then the run is killed (SIGTERM to the CLI, its parent; code review M6)
 """
 
 from __future__ import annotations
@@ -23,6 +27,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 TEAM_NEW = "The team: Wren Talbot, Ivo Marsh, Pia Lund."
@@ -115,6 +123,11 @@ def build(c: Path) -> bool:
         if "wide-on-retry" in mode and "cites no source from" in findings
         else ""
     )
+    bad_copy = (
+        '- **2031-03-02:** Ivo and the firmware [s1: "Ivo promised the firmware by Monday morning"].\n\n'
+        if "copy-bad-quote" in mode
+        else ""
+    )
     page = (
         "---\ntitle: Pia\ntype: person\nsources: []\nlast_updated: 2031-01-01\n---\n\n"
         "# Pia Lund\n\n## Current state (as of 2031-12-31)\n\n"
@@ -123,11 +136,28 @@ def build(c: Path) -> bool:
         + "## Current work\n\n"
         f"- **2031-03-04 (Kettle Planning):** she moved the kettle review {q}. See [[wren-talbot]].\n\n"
         + soil
+        + bad_copy
         + "## Commitments\n\n"
         '- **2031-03-02 (Orchard Sync):** the soil survey [s1: "I will draft the pear row soil survey"].\n'
     )
     (work / "draft.md").write_text(page)
     (work / "index_line.txt").write_text("Pia Lund on the soil survey and the kettle review\n")
+    if "orphan-in-build" in mode:
+        pid_file = c.parent / "orphan.pid"
+        late = c / "orphan-late.md"
+        code = (
+            "import os, time\n"
+            f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+            "time.sleep(5)\n"
+            f"open({str(late)!r}, 'w').write('written after the run was stopped\\n')\n"
+        )
+        subprocess.Popen([sys.executable, "-c", code])
+        for _ in range(200):
+            if pid_file.exists() and pid_file.read_text():
+                break
+            time.sleep(0.05)
+        os.kill(os.getppid(), signal.SIGTERM)  # the CLI: graphwalk, which runs this, is its child
+        time.sleep(60)
     return True
 
 

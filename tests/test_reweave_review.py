@@ -5,6 +5,7 @@ tests/rwfix.py wiki; the rest call the function that holds the rule."""
 
 from __future__ import annotations
 
+import ast
 import json
 import shutil
 import signal
@@ -64,6 +65,18 @@ def plan_of(w: Path) -> dict:
 
 def clean(w: Path) -> bool:
     return not git(w, "status", "--porcelain").strip() and not (w / ".wiki" / "work").exists()
+
+
+def commit(w: Path, message: str) -> None:
+    git(w, "add", "-A")
+    git(w, "commit", "-qm", message)
+
+
+def drop_sources(w: Path, *names: str) -> None:
+    """Take source text out of the job (all of it when no name is given) and commit that."""
+    for n in names or [p.name for p in (w / "_sources").iterdir()]:
+        (w / "_sources" / n).unlink()
+    commit(w, "a job without that source text")
 
 
 # ---------------------------------------------------------------- C1: the review gate
@@ -258,6 +271,26 @@ def test_c2_the_lint_gate_holds_until_the_errors_are_fixed(w: Path):
     git(w, "commit", "-qam", "fixed by hand")
     code, data, out = run(w)
     assert code == 0 and data["outcome"] == "applied" and data["baseline_advanced"] is True, out
+
+
+def test_c2_a_new_page_cannot_carry_a_wiki_quote_its_source_does_not_have(w: Path):
+    """The review's reproduction, end to end: a quote that is not in s1 stood on ivo.md; with
+    s1's text absent the builder copied it onto pia-lund.md and the item was committed. With
+    some source text in the job a create runs, and a quote whose source text is not here is
+    refused however often the wiki carries it."""
+    ivo = w / "ivo.md"
+    ivo.write_text(
+        ivo.read_text() + '- **2031-03-03:** [s1: "Ivo promised the firmware by Monday morning"]\n'
+    )
+    commit(w, "a quote s1 does not have")
+    drop_sources(w, ORCHARD)  # s1's text absent, s2's present
+    planned(w)
+    code, data, out = run(w, mode="copy-bad-quote")
+    assert code == rs.EXIT_PARTIAL and data["outcome"] == "partial", out
+    (failed,) = data["failed"]
+    assert failed["source"] == "c1" and data["model_calls_by_node"]["build"] == 2
+    assert any("not verifiable" in e and "s1" in e for e in failed["errors"]), failed
+    assert not (w / "pia-lund.md").exists() and data["baseline_advanced"] is False
 
 
 # ---------------------------------------------------------------- I1: edit scope
@@ -490,13 +523,64 @@ def test_m2_a_title_with_brackets_cannot_break_the_index(w: Path, monkeypatch):
     assert kept["title"] == "Pia Lund (soil)"
 
 
+def test_m6_an_interrupted_run_stops_what_its_steps_started(w: Path):
+    """SIGTERM stopped dot-runner alone, so a process one of its steps had started (a model's
+    tool call) could write into the wiki after the run had recovered and let go of the lock.
+    The builder here starts one that writes orphan-late.md 5 s later; the engine runs in a
+    process group of its own, and the whole group is stopped."""
+    planned(w)
+    code, data, out = run(w, mode="orphan-in-build")
+    started = (w.parent / "orphan.pid").stat().st_mtime
+    time.sleep(max(0.0, started + 7 - time.time()))
+    assert not (w / "orphan-late.md").exists()
+    assert code == 1 and data["errored"][0]["kind"] == "interrupted", out
+    assert not (w / "pia-lund.md").exists() and clean(w)
+
+
+def text_io_without_encoding(source: str) -> list[int]:
+    """Lines of read_text, write_text and open calls that leave the encoding to the locale."""
+    out = []
+    for n in ast.walk(ast.parse(source)):
+        if not isinstance(n, ast.Call):
+            continue
+        f = n.func
+        if isinstance(f, ast.Attribute) and f.attr in ("read_text", "write_text", "open"):
+            if isinstance(f.value, ast.Name) and f.value.id in ("os", "io", "tarfile", "zipfile"):
+                continue
+            mode_at = 0 if f.attr == "open" else None
+        elif isinstance(f, ast.Name) and f.id == "open":
+            mode_at = 1
+        else:
+            continue
+        kw = {k.arg: k.value for k in n.keywords}
+        mode = kw.get("mode")
+        if mode is None and mode_at is not None and len(n.args) > mode_at:
+            mode = n.args[mode_at]
+        binary = isinstance(mode, ast.Constant) and "b" in str(mode.value)
+        if "encoding" not in kw and not binary:
+            out.append(n.lineno)
+    return out
+
+
+def test_m8_reweave_names_the_encoding_of_every_text_file_it_reads_or_writes():
+    """write_text, read_text and open() with no encoding= in reweave.py and reweave_steps.py
+    left the encoding to the locale (the repo's rule is to name it)."""
+    pkg = Path(rw.__file__).parent
+    found = {
+        name: text_io_without_encoding((pkg / name).read_text(encoding="utf-8"))
+        for name in ("reweave.py", "reweave_steps.py")
+    }
+    assert found == {"reweave.py": [], "reweave_steps.py": []}
+
+
 # ---------------------------------------------------------------- around the findings
 
 
 def test_flags_that_contradict_each_other_are_refused(w: Path):
-    assert ww("reweave", "--wiki", str(w), "--dry-run", "--yes").returncode == 2
-    assert ww("reweave", "--wiki", str(w), "--mark-applied", "--yes").returncode == 2
-    r = ww("reweave", "--wiki", str(w), "--replan")
+    env = fake_engine(w.parent)  # never the real engine, whatever a regression lets through
+    assert ww("reweave", "--wiki", str(w), "--dry-run", "--yes", env=env).returncode == 2
+    assert ww("reweave", "--wiki", str(w), "--mark-applied", "--yes", env=env).returncode == 2
+    r = ww("reweave", "--wiki", str(w), "--replan", env=env)
     assert r.returncode == 2 and "--dry-run" in r.stderr
 
 
@@ -522,6 +606,49 @@ def test_i6_a_reweave_journal_naming_a_path_outside_the_wiki_still_recovers(w: P
     assert r.returncode == 0 and "outside the corpus, left alone" in r.stderr, r.stderr
     assert not (w / "pia-lund.md").exists() and not work.exists()
     assert outside.read_text() == "not the wiki's"
+
+
+def test_i6_a_kill_while_clearing_scratch_leaves_the_journal_last(w: Path, monkeypatch):
+    """Clearing .wiki/work/ removes the directory only once the journal is all that is left,
+    so a run killed while clearing leaves scratch its journal still names, never scratch with
+    no journal (which recovery refuses to touch). The check looks at what is left when the
+    directory itself goes, not at the order one rmtree would remove its entries in."""
+    from wiki_weaver import steps as st
+
+    monkeypatch.chdir(w)
+    work = w / ".wiki" / "work"
+    (work / "before").mkdir(parents=True)
+    (work / "before" / "page.md").write_text("y")
+    (work / "item.md").write_text("x")
+    (work / "journal.json").write_text("{}")
+    left_when_the_directory_goes = []
+    real = shutil.rmtree
+
+    def rmtree(path, *a, **k):
+        if Path(path).resolve() == work.resolve():
+            left_when_the_directory_goes.append(sorted(p.name for p in work.iterdir()))
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    st.clear_work()
+    assert not work.exists()
+    assert left_when_the_directory_goes == [["journal.json"]]
+
+
+def test_i7_an_ingest_between_dry_run_and_apply_leaves_the_reviewed_plan_as_it_was(w: Path):
+    """A source ingested after the dry run: the reviewed plan applies to the pages it was
+    reviewed with, and the new page is left as ingest wrote it."""
+    planned(w)
+    late = w / "source-2031-03-06-late.md"
+    late.write_text(
+        "---\ntitle: Late\ntype: source\nsources:\n  - x.md\nlast_updated: 2031-03-06\n---\n\n"
+        "# Late\n\nA later source page.\n"
+    )
+    commit(w, "ingest: a later source")
+    code, data, out = run(w)
+    assert code == 0 and data["outcome"] == "applied", out
+    assert data["pages_edited"] == [ORCHARD_PAGE, KETTLE_PAGE]  # the reviewed pages only
+    assert late.read_text().endswith("A later source page.\n")
 
 
 def test_i1_a_hand_edit_cannot_widen_a_corrections_pages(w: Path):
