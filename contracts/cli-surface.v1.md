@@ -113,10 +113,11 @@ contract fixes what callers touch so the engine can change freely underneath.
   `pages_created`, `pages_edited`, `history_notes`, `baseline_advanced` and `lint` (a lint
   hold is the run's one `blocked[]` entry, kind `lint`, its `reason` naming the first new
   error; an `engine` entry in `errored[]` names the step that stopped and why), copied to
-  `.wiki/last-reweave.json`. A caller gates on that file, not on the exit code: the wiki is in
-  line with its lens only when `status` is `final`, `outcome` is `applied`
-  (`baseline_advanced` true) and `failed[]` is empty. `ingest-*` results and `last-run.json`
-  are unchanged by it.
+  `.wiki/last-reweave.json`, which holds the run's record at `status: in_progress` (`verdict`
+  null) from the moment its engine starts until the run ends. A caller gates on that file,
+  not on the exit code: the wiki is in line with its lens only when `status` is `final`,
+  `outcome` is `applied` (`baseline_advanced` true) and `failed[]` is empty. `ingest-*`
+  results and `last-run.json` are unchanged by it.
 - Other verbs (`lint`, `migrate`, `schedule`, `supervise`) and unlisted flags —
   promoted when a caller outside this repository uses one.
 - Human-readable stdout and stderr — never promoted; parse `--json` and files.

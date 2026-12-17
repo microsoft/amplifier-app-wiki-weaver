@@ -78,7 +78,9 @@ each part means, so any caller can swap the engine underneath without noticing.
     `_sources/`: without the sources' text its create items are refused. `ingest` and
     `reweave` remove the lock file on every exit; `reweave` also reverts the item in flight
     before it exits, when an error or SIGTERM stops it, so the package it returns carries no
-    half-written item (only a kill that cannot be caught, SIGKILL, can leave one).
+    half-written item (only a kill that cannot be caught, SIGKILL, can leave one; such a run
+    leaves `.wiki/last-reweave.json` at `status: in_progress`, its record since its engine
+    started, so ship back only a corpus whose `last-reweave.json` is `final`).
     The corpus may carry its own git for page history, but that history does not
     survive Resolve; `init` re-initializes git when `.git` is absent. `.wiki/work/` is a run's
     scratch: on a laptop, scratch left behind means a run died and the next run stops; inside

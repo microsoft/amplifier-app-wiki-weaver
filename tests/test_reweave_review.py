@@ -448,6 +448,50 @@ def test_i3_i5_an_engine_that_stops_mid_item_is_recovered_and_says_why(w: Path):
     assert not (w / "pia-lund.md").exists() and clean(w)
 
 
+def test_i3_a_run_in_flight_says_so_in_last_reweave_json(w: Path, tmp_path: Path):
+    """last-reweave.json travels with the corpus. It was written only when a run ended, so a
+    run killed outright (SIGKILL: nothing can recover or record) left the last finished run's
+    record, `final`, beside whatever the dead run had half written. While the engine runs it
+    is now this run's record at `in_progress`, so the package says it never finished."""
+    planned(w)
+    dry = json.loads((w / rw.LAST_REL).read_text())
+    assert dry["status"] == "final" and dry["outcome"] == "planned"
+    mark = tmp_path / "paused"
+    env = {**fake_engine(w.parent), "WW_FAKE_PAUSE_AT": "rw_begin", "WW_FAKE_PAUSE_MARK": str(mark)}
+    cmd = [sys.executable, "-m", "wiki_weaver.cli", "reweave", "--wiki", str(w)]
+    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        for _ in range(600):
+            if mark.exists():
+                break
+            time.sleep(0.1)
+        assert mark.exists()
+        mid = json.loads((w / rw.LAST_REL).read_text())
+        proc.send_signal(signal.SIGTERM)
+        _, err = proc.communicate(timeout=120)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert mid["status"] == "in_progress" and mid["run_id"] != dry["run_id"]
+    assert mid["verdict"] is None and mid["outcome"] == "in progress"
+    end = json.loads((w / rw.LAST_REL).read_text())
+    assert proc.returncode == 1 and end["run_id"] == mid["run_id"], err
+    assert end["status"] == "final" and end["outcome"] == "errored"
+
+
+def test_i3_a_run_that_never_finished_is_named_by_the_next(w: Path):
+    """The next run says when the last one left its record at `in_progress`: without .git and
+    .wiki/work/ from that run, what it was writing cannot be told apart from the owner's
+    edits."""
+    planned(w)
+    dead = {**json.loads((w / rw.LAST_REL).read_text()), "status": "in_progress"}
+    dead["run_id"] = "reweave-20311205T000000.000000Z"
+    (w / rw.LAST_REL).write_text(json.dumps(dead))
+    code, data, out = run(w)
+    assert code == 0 and data["outcome"] == "applied", out
+    assert any(dead["run_id"] in x and "did not finish" in x for x in data["warnings"]), data
+
+
 # ---------------------------------------------------------------- I4 and I5: the result
 
 

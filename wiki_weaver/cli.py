@@ -847,7 +847,7 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
             },
         )
         if status != "final":
-            return {**data, "outcome": "in progress", "reason": "", "warnings": []}
+            return {**data, "verdict": None, "outcome": "in progress", "reason": "", "warnings": []}
         verdict = state["verdict"] or reweave_verdict(rows, errored, rec, state["mode"], a.dry_run)
         data["verdict"] = "errored" if errored else verdict
         data["outcome"] = REWEAVE_OUTCOME[data["verdict"]]
@@ -876,6 +876,16 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
     try:
         run_id, run_dir = new_run_dir(wiki_runs(corpus), "reweave")
         no_corrections = not corrections_dir(corpus).is_dir()
+        last = rw.jread(corpus / rw.LAST_REL, {})
+        if isinstance(last, dict) and last.get("status") == "in_progress":
+            dead = (
+                f"the previous reweave ({last.get('run_id')}) did not finish: it was stopped "
+                "before it could record an end. Without .git and .wiki/work/ from that run, what "
+                "it was writing cannot be told apart from the owner's edits: check the pages its "
+                "plan names"
+            )
+            warnings.append(dead)
+            print(f"wiki-weaver: {dead}", file=sys.stderr)
         problems = _preflight(corpus)
         if a.mark_applied:  # no model: the engine and its key are not needed
             problems = [p for p in problems if "dot-runner" not in p and "API_KEY" not in p]
@@ -965,7 +975,12 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
             print(f"wiki-weaver: {t.title}", file=sys.stderr)
         if pending:
             print("wiki-weaver: a plan is pending in .wiki/reweave/plan.json", file=sys.stderr)
-        rs.write(run_dir / "result.json", record("in_progress"))
+        inflight = record("in_progress")
+        rs.write(run_dir / "result.json", inflight)
+        # the copy that travels says so too: a package from a run killed outright (SIGKILL, so
+        # nothing recovered or recorded) carries this in_progress record, never the last
+        # finished run's `final` one
+        rs.write(corpus / rw.LAST_REL, inflight)
         params = {
             "run_dir": str(run_dir),
             "dry_run": "1" if a.dry_run else "0",
