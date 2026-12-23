@@ -3,9 +3,11 @@
 Reweave matches the quality of a hand-built fix, automatically and with every
 citation checked. On the full 61-question eval, a wiki fixed by reweave scored
 0.749 (pages + sources, judge 1) against 0.753 for the hand-built fix, and
-0.756 against 0.755 on pages only. Both are above the 0.73 bar. The unfixed
-wiki scored 0.716 (pages + sources) on the same eval: the people fix raised it
-by roughly 4 points of required-check share whether done by hand or by reweave.
+0.756 against 0.755 on pages only. The unfixed wiki scored 0.716 (pages +
+sources): the people fix raised it by about 3 to 4 points of required-check
+share whether done by hand or by reweave, and on the five person questions it
+went from 0.833 to 1.000. The final engine passed a full acceptance run
+(A-run10) on 2026-12-23.
 
 ---
 
@@ -48,7 +50,7 @@ then apply.
 | Citations on new pages | 0 uncited lines, 0 integrity errors |
 | Edits | 87 of 91 planned pages changed (98 replacements); 96 distinct citations on changed lines all kept, each verbatim in `_sources/` |
 | Re-run | Exit 3, no commit, tree clean (idempotent) |
-| Corrupt `plan.json` | Exit 2, no model call, no page changed, the file named in `reason` |
+| Corrupt `plan.json` | Exit 2, no model call, no page changed, the file named in `reason`; but the refused run still committed the broken plan (review item M9, fixed since: see A-run10) |
 | SIGTERM mid-item | Exit 1, item in flight recovered, tree clean, no engine process left |
 
 *Source: `assessment/reweave-acceptance/REPORT.md`, section "Review fixes
@@ -61,19 +63,22 @@ the share of required checks the answers meet. "Pages + sources" means the
 answering agent reads both the wiki pages and the retained source files;
 "pages only" reads only the pages. Judge 1 is the primary judge.
 
+Arms starting with F read pages + sources; arms starting with C read pages
+only.
+
 | Arm | Description | Req. share j1 |
 |---|---|---|
-| F | Unfixed V4 wiki (no person pages for 8 people) | 0.716 |
-| CP | Hand-built people fix, pages + sources | 0.755 |
-| FP | Hand-built people fix, pages only | 0.753 |
-| CR2 | Reweave build 1, pages + sources | 0.756 |
-| FR2 | Reweave build 1, pages only | 0.749 |
+| F | Unfixed V4 wiki (no person pages for 8 people), pages + sources | 0.716 |
+| FP | Hand-built people fix, pages + sources | 0.753 |
+| FR2 | Reweave build 1, pages + sources | 0.749 |
+| CP | Hand-built people fix, pages only | 0.755 |
+| CR2 | Reweave build 1, pages only | 0.756 |
 
-**What this means.** The reweave-fixed wiki (CR2 0.756) matched the
-hand-built fix (CP 0.755) under the pages + sources configuration, and
-nearly matched it under pages only (FR2 0.749 vs FP 0.753). Both
-configurations are above the 0.73 quality bar. The gap between FR2 and FP
-(0.004) is within the eval's run-to-run noise band.
+**What this means.** Reweave and the hand-built fix score the same: 0.749
+against 0.753 with pages + sources, 0.756 against 0.755 with pages only. Both
+beat the unfixed wiki (0.716) by about 3 to 4 points. The gaps between reweave
+and the hand-built fix are smaller than the gaps between two reweave builds
+of the same change (the earlier build FR scored 0.720).
 
 *Sources: F arm from `assessment/runs/full-2026-12-02/summary.csv`; CP and
 FP from `assessment/runs/people-2026-12-03/summary.csv`; CR2 and FR2 from
@@ -81,29 +86,27 @@ FP from `assessment/runs/people-2026-12-03/summary.csv`; CR2 and FR2 from
 
 ### Impact: what the people fix changed
 
-On the five person-sensitive questions (U9, U10, C5, K4, M8), the unfixed
-wiki scored a j1 required-check share of 0.833; the hand-built fix raised
-it to 0.972 (CP) and 1.000 (FP). The improvement came from two questions
-that went from failing to passing:
+On the five person-sensitive questions (U9, U10, C5, K4, M8), all read with
+pages + sources, the unfixed wiki met 0.833 of the required checks (judge 1).
+The hand-built fix and reweave both met all of them (1.000). The gain came
+from two questions that failed before and pass after:
 
-| Question | Unfixed (F) | Hand-fixed (CP) | Reweave (CR2) |
+| Question | Unfixed (F) | Hand-fixed (FP) | Reweave (FR2) |
 |---|---|---|---|
-| U9 | FFF (fail) | FPP (pass) | PPP (pass) |
+| U9 | FFF (fail) | PPP (pass) | PPP (pass) |
 | K4 | FFF (fail) | PPP (pass) | PPP (pass) |
 | U10 | PPP (pass) | PPP (pass) | PPP (pass) |
 | C5 | PFP (pass) | PPP (pass) | PPP (pass) |
-| M8 | FPP (pass) | PFP (pass) | PFP (pass) |
+| M8 | FPP (pass) | PFF (fail) | PPP (pass) |
 
-U9 (the Samuel Lee question) and K4 (the Mark Licata question) depend on
-person pages that did not exist in the unfixed wiki. The hand-built fix and
-the parity-pass reweave (CR2) both pass them. The first reweave (CR, before
-the parity fixes) missed U9 — builder variance on older material, since
-fixed by the "new pages cover the whole period" rule.
+Letters are the three runs, judge 1; a question passes on 2 of 3. U9 and K4
+each ask about a team member who had no person page in the unfixed wiki. M8
+is a trap question about silence remarks; both fixed arms met all its
+required checks, and its pass/fail swings between runs.
 
-*Sources: F per-run data from `assessment/runs/full-2026-12-02/summary.csv`;
-CP from `assessment/runs/people-2026-12-03/summary.csv`; CR2 from
-`assessment/reweave-acceptance/parity-scores-build1.md` and
-`parity-scores-person-questions.md`.*
+*Sources: F from `assessment/runs/full-2026-12-02/summary.csv` (0.833 is
+computed from the per-question rows, not stated in a report); FP and FR2 from
+`assessment/reweave-acceptance/parity-scores-build1.md`.*
 
 ---
 
@@ -112,16 +115,17 @@ CP from `assessment/runs/people-2026-12-03/summary.csv`; CR2 from
 Two builds from the same inputs, same engine, same lens edit produce pages
 that differ in size, citations and source coverage:
 
-| Page | Build 1 chars / citations | Build 2 chars / citations | Hand-built chars / citations |
+| Person page | Build 1 chars / citations | Build 2 chars / citations | Hand-built chars / citations |
 |---|---|---|---|
-| mj-jabbour.md | 26,990 / 129 | 28,477 / 153 | 11,789 / 55 |
-| samuel-lee.md | 21,594 / 108 | 12,987 / 64 | 18,034 / 75 |
-| johanna-hawkins-ortiz.md | 5,094 / 21 | 4,714 / 19 | 3,729 / 13 |
+| Person A | 26,990 / 129 | 28,477 / 153 | 11,789 / 55 |
+| Person B | 21,594 / 108 | 12,987 / 64 | 18,034 / 75 |
+| Person C | 5,094 / 21 | 4,714 / 19 | 3,729 / 13 |
 
-Reweave pages are generally larger and more densely cited than hand-built
-ones, because the builder sees the full source corpus. The variance between
-builds is comparable to the gap between either build and the hand-built
-version.
+In these builds reweave pages were mostly larger and more densely cited than
+the hand-built ones. The final-engine run (A-run10) produced shorter pages
+(about 104k characters and 555 citations across the 8 pages, against 145k and
+692 in A-run9b). The variance between builds is comparable to the gap
+between either build and the hand-built version.
 
 *Source: `assessment/reweave-acceptance/parity-builds-compared.md`.*
 
@@ -160,9 +164,9 @@ planning call is under $1.
 ## Limits
 
 1. **U9 is builder variance.** In four builds, U9 passed only where the
-   builder included the Team Pulse to Resolve plumbing in the Current state
+   builder included one specific cross-project link in the Current state
    section. The planner's notes never pointed the builder at that material
-   specifically. The parity-pass builds (CR2, FR2) both pass; the first
+   specifically; a correction is the intended fix. The parity-pass builds (CR2, FR2) both pass; the first
    reweave (CR, FR) and the page-type builds (CR4–CR5, FR4–FR5) each had
    at least one failure.
 2. **A page-type structure change does not reach existing pages.** The
@@ -182,10 +186,42 @@ planning call is under $1.
 
 ## Acceptance on the final engine (A-run10)
 
-<!-- TODO: fill in after the run currently in progress completes.
-     Expected: same checks as A-run9b, on the feat/reweave-consolidated
-     engine. Record: items, exit code, outcome, integrity check, lint,
-     re-run, cost, snapshot path. -->
+The A-run9b checks were repeated on the final engine (`6a3fd48`, which adds the
+M9 fix and the `in_progress` record; the runs report `2423251`, a docs-only
+commit on top). Same archive, same lens edit, fresh unpack. **Every check
+passed.**
+
+| Check | A-run9b | A-run10 |
+|---|---|---|
+| Items | 11/11 applied | 12/12 applied, each on the first attempt |
+| Apply | exit 0, `applied`, `failed[]` and `warnings[]` empty, `baseline_advanced` true | same |
+| New pages | exactly the 8 person pages | exactly the 8 person pages, no duplicates |
+| Integrity | 1,680/1,680 byte-identical | 1,680/1,680 byte-identical |
+| Lint | 0 errors, 27 warnings | 0 errors, 27 warnings |
+| Uncited lines on new pages | 0 | 0 |
+| Re-run | exit 3, no commit | exit 3 twice, HEAD unchanged, tree clean |
+| Corrupt `plan.json` | exit 2, but the broken plan was committed | exit 2, no commit, no file changed |
+| SIGTERM mid-item | exit 1, recovered | exit 1, `errored[]` kind `interrupted`, recovered, tree clean, no process left |
+
+The 12th item: the planner also marked a former team member as former on
+their existing page, which the lens edit says; A-run9b's planner had judged
+that line needed no change.
+
+While the apply ran, every sample of `last-reweave.json` showed
+`status: in_progress`; at the end it read `final` / `applied`. After the
+SIGTERM it read `status: final`, `outcome: errored`, exit code 1. So
+`in_progress` lingers only if the process is killed outright (SIGKILL, power
+loss); callers should check `outcome`, not just `status`.
+
+Cost: $13.08 for the build (dry run $2.69, apply $10.39), against $10.38 for
+A-run9b. The model also moved from the 5.5 to the 5.6 generation between the
+two runs.
+
+Not checked on this engine: the 61-question eval (the shorter pages' effect on
+answers is unmeasured), SIGKILL, and a kill after a page is placed. A first
+dry-run attempt failed in the model provider ("Invalid `signature` in
+`thinking` block"), most likely an outdated provider module; an operator who
+sees this should update the provider before running.
 
 ---
 
@@ -193,12 +229,13 @@ planning call is under $1.
 
 | Test | Engine | Result |
 |---|---|---|
-| Unit and integration tests | c1829a2 | 547 passed, 1 skipped; ruff clean |
+| Unit and integration tests | 6a3fd48 | 560 passed, 1 skipped; ruff clean |
+| A-run10 (people fix from lens edit) | 6a3fd48 | 12/12 items, exit 0, 0 lint errors, 0 uncited lines, 1,680/1,680 integrity |
+| Corrupt plan.json | 6a3fd48 | Exit 2, no commit, nothing changed |
+| SIGTERM mid-item | 6a3fd48 | Exit 1, item recovered, tree clean |
+| Re-run after apply | 6a3fd48 | Exit 3, no commit |
 | A-run9b (people fix from lens edit) | c1829a2 | 11/11 items, exit 0, 0 lint errors, 0 uncited lines, 1,680/1,680 integrity |
-| Corrupt plan.json | c1829a2 | Exit 2, nothing changed |
-| SIGTERM mid-item | 74e73a0 | Exit 1, item recovered, tree clean |
-| Re-run after apply | c1829a2 | Exit 3, no commit |
 | Correction test (silence remarks) | 61ddf4f | 208 → 4 remarks, history identical, exit 3 on re-run |
-| 61-question eval (CR2 vs CP) | 5dadea2 | CR2 0.756 vs CP 0.755 (j1); FR2 0.749 vs FP 0.753 |
+| 61-question eval | 5dadea2 | pages + sources: reweave 0.749 vs hand-built 0.753; pages only: 0.756 vs 0.755 (j1) |
 
-*Source: `assessment/reweave-acceptance/REPORT.md`.*
+*Sources: `assessment/reweave-acceptance/REPORT.md` and `REPORT-run10.md`.*
