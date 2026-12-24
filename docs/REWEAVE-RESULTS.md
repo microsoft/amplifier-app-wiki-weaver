@@ -217,8 +217,28 @@ Cost: $13.08 for the build (dry run $2.69, apply $10.39), against $10.38 for
 A-run9b. The model also moved from the 5.5 to the 5.6 generation between the
 two runs.
 
-Not checked on this engine: the 61-question eval (the shorter pages' effect on
-answers is unmeasured), SIGKILL, and a kill after a page is placed. A first
+Not checked on this engine: the full 61-question eval, SIGKILL, and a kill
+after a page is placed.
+
+### Person questions on the final engine, and a correction
+
+The five person questions were re-asked on the A-run10 wiki (pages + sources,
+3 runs, both judges). Four still pass. U9, which asks about one team member's
+role, passed only 1 of 3 runs (judge 1: 10 of 12 required checks met, 0.944
+across the five questions). The missed fact, a link between that person's
+project and another platform, is on their page, but only at the end of a long
+sentence, and two answers left it out. This is not new: across 8 reweave builds
+evaluated so far, U9 passed every run in only 2. The lens deliberately does not
+describe roles or how people's work connects (roles change), so whether the
+builder puts this link up front is down to chance.
+
+A correction is the intended fix. One correction file (what's wrong, the fix,
+why, `Pages:` naming the one page) produced a one-item plan; the apply added a
+single cited sentence stating the link, and nothing else changed (history,
+sources and ledger identical, lint 0 errors, re-run exit 3). U9 then passed 3
+of 3 runs with both judges (12 of 12 required checks). Cost about $2.40
+($1.33 reweave, $1.09 eval). Caveat: the correction was written knowing which
+check had failed, and only U9 was re-asked. A first
 dry-run attempt failed in the model provider ("Invalid `signature` in
 `thinking` block"), most likely an outdated provider module; an operator who
 sees this should update the provider before running.
@@ -234,6 +254,8 @@ sees this should update the provider before running.
 | Corrupt plan.json | 6a3fd48 | Exit 2, no commit, nothing changed |
 | SIGTERM mid-item | 6a3fd48 | Exit 1, item recovered, tree clean |
 | Re-run after apply | 6a3fd48 | Exit 3, no commit |
+| Five person questions on the A-run10 wiki | 6a3fd48 | 4 of 5 pass; U9 1 of 3 runs (0.944 of required checks) |
+| One correction for the U9 gap | 6a3fd48 | 1-item plan, 1 cited sentence added; U9 3 of 3 runs (12/12) |
 | A-run9b (people fix from lens edit) | c1829a2 | 11/11 items, exit 0, 0 lint errors, 0 uncited lines, 1,680/1,680 integrity |
 | Correction test (silence remarks) | 61ddf4f | 208 → 4 remarks, history identical, exit 3 on re-run |
 | 61-question eval | 5dadea2 | pages + sources: reweave 0.749 vs hand-built 0.753; pages only: 0.756 vs 0.755 (j1) |
