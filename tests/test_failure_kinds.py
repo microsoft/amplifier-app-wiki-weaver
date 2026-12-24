@@ -109,7 +109,9 @@ def test_every_failure_kind_written_in_code_is_a_member() -> None:
 
 
 def test_errored_entries_carry_a_kind() -> None:
+    # reweave's lint hold is a blocked[] entry, not an errored one (code review I4, M7)
     assert rs.ERRORED_KINDS == {"preflight", "recovery", "usage", "engine", "interrupted"}
+    assert rs.BLOCKED_KINDS == {"lint"}
     for where, v in _errored_appends():
         assert isinstance(v, ast.Dict), f"{where}: errored entry is not a dict literal"
         keys = {k.value for k in v.keys if isinstance(k, ast.Constant)}

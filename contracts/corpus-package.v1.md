@@ -20,6 +20,9 @@ _sources/<name>              retained raw source; appearing here = ingested
 .wiki/source-versions/s<id>.md   prior text of an edited source; old citations resolve here
 .wiki/.processed.jsonl       ledger, one JSON object per line
 .wiki/runs/ingest-<ts>/result.json    outcome of one run (does not travel)
+.wiki/runs/reweave-<ts>/result.json   outcome of one reweave (does not travel)
+.wiki/last-run.json  .wiki/last-reweave.json   the latest of each, which travel
+.wiki/reweave/               reweave's state: applied.json, lens.applied.md, plan.json, plan.md
 lens.md   lens/corrections/   feedback/log.jsonl
 index.md  log.md  source-<name>.md  <topic>.md
 ```
@@ -64,20 +67,38 @@ each part means, so any caller can swap the engine underneath without noticing.
 9. **Upstream-app policy at `.wiki/policy/schema.md` or `policy/schema.md` is read if
    present** and folded into the lens, so an upstream app's page types reach the writer.
 10. **Pages, `_sources/`, the ledger, `.wiki/failed/`, `.wiki/source-versions/`, the lens,
-    corrections, feedback and `.wiki/last-run.json` round-trip; `.wiki/runs`, `.wiki/snapshots`,
-    `.wiki/work`, `.wiki/ingest.lock` and every `.git` do not.**
+    corrections, feedback, `.wiki/last-run.json`, `.wiki/reweave/` and `.wiki/last-reweave.json`
+    round-trip; `.wiki/runs`, `.wiki/snapshots`, `.wiki/work`, `.wiki/ingest.lock` and every
+    `.git` do not.**
     `.wiki/last-run.json` is the latest ingest's final `result.json`, copied out of
-    `.wiki/runs/` so the run record survives the trip; `ingest` removes its lock file on
-    every exit.
+    `.wiki/runs/` so the run record survives the trip; `.wiki/last-reweave.json` is the same
+    for `reweave`. `.wiki/reweave/` is what the wiki was last brought in line with (the
+    applied lens and corrections) and a plan under review: without it, the next `reweave`
+    stops (exit 2) until `--mark-applied`. A `reweave` job that may create pages needs
+    `_sources/`: without the sources' text its create items are refused. `ingest` and
+    `reweave` remove the lock file on every exit; `reweave` also reverts the item in flight
+    before it exits, when an error or SIGTERM stops it, so the package it returns carries no
+    half-written item (only a kill that cannot be caught, SIGKILL, can leave one; such a run
+    leaves `.wiki/last-reweave.json` at `status: in_progress`, its record since its engine
+    started, so ship back only a corpus whose `last-reweave.json` is `final`).
     The corpus may carry its own git for page history, but that history does not
     survive Resolve; `init` re-initializes git when `.git` is absent. `.wiki/work/` is a run's
     scratch: on a laptop, scratch left behind means a run died and the next run stops; inside
     Resolve there is no `.git` to recover against, so scratch must not travel.
 
+11. **A standing correction is one markdown file in `lens/corrections/`, in the light
+    format:** lines starting `What's wrong:`, `Fix:` and `Why:`, and optionally `Pages:` (page
+    files, comma-separated) and `Scope:` (free text, e.g. "person pages"), matched
+    case-insensitively at line start; a label's text runs to the next label or a blank line,
+    and other lines are notes. A file with no labels is free-form and read whole; a correction
+    with no why is flagged, not refused. Every later brief and writer reads it, and `reweave`
+    applies it to the pages that exist. Removing a correction undoes nothing.
+
 ## What v1 deliberately does NOT freeze
 
-- The inside of `lens.md` and of a correction file — promoted when anything other
-  than WikiWeaver edits them (for example, proposed lens edits).
+- The inside of `lens.md` — promoted when anything other than WikiWeaver edits it (for
+  example, proposed lens edits; lens-changes backlog 14).
+- The inside of `.wiki/reweave/` — state for `reweave`, not for callers; it travels whole.
 - The citation syntax inside page bodies — promoted when a reader outside WikiWeaver
   parses citations rather than following them by eye.
 - Other `result.json` keys and ledger fields — promoted when a caller reads one.
@@ -101,6 +122,9 @@ each part means, so any caller can swap the engine underneath without noticing.
   `log.md` has the four frontmatter keys in clause 8.
 - Tar with the clause-10 exclusions, untar elsewhere: `init` exits 0, `.git` exists
   again, and ingesting the unchanged inbox adds no ledger lines.
+- `.wiki/last-reweave.json` is git-ignored and `.wiki/reweave/` is not (both travel).
+- A light-format correction parses into its labelled parts; a file with no labels is taken
+  whole.
 
 ## Reserved / open questions (NOT frozen)
 

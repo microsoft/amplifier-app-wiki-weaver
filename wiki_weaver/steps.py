@@ -1,4 +1,4 @@
-"""Tool-node glue for the three graphs: deterministic shell steps, no inference.
+"""Tool-node glue for the four graphs: deterministic shell steps, no inference.
 
 Each graph's parallelogram nodes run ``"$py" -m wiki_weaver.steps <step> [args]`` with the
 corpus as the working directory. A step prints one routing token on its last stdout line.
@@ -224,7 +224,17 @@ def _validate(j) -> dict:
     if not isinstance(paths, list):
         raise JournalError("paths is not a list")
     bad = [p for p in paths if not _inside(p)]
-    if bad:
+    if bad and str(j["op"]).startswith("reweave"):
+        # reweave journals paths from a plan a person may edit; an earlier wiki-weaver took
+        # them unchecked. A path outside the corpus is never ours to touch (and git cannot
+        # restore it), so recovery reverts the rest and says so, rather than stopping every
+        # later run until someone deletes .wiki/work/ by hand.
+        print(
+            f"recover: the journal names paths outside the corpus, left alone: {bad!r}",
+            file=sys.stderr,
+        )
+        j["paths"] = [p for p in paths if p not in bad]
+    elif bad:
         raise JournalError(f"paths outside the corpus: {bad!r}")
     return j
 
@@ -281,8 +291,20 @@ def journal_close() -> None:
 
 def clear_work() -> None:
     """A finished operation leaves no scratch: anything in .wiki/work/ at the start of a
-    run means a run died, and recovery decides what to do with it."""
-    shutil.rmtree(wiki_work(WIKI), ignore_errors=True)
+    run means a run died, and recovery decides what to do with it. The journal goes last,
+    so a run killed while clearing leaves scratch its journal still names (recovery can
+    finish the job), never scratch with no journal (which recovery refuses to touch)."""
+    work = wiki_work(WIKI)
+    if not work.is_dir():
+        return
+    for p in work.iterdir():
+        if p.name == JOURNAL:
+            continue
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            p.unlink(missing_ok=True)
+    shutil.rmtree(work, ignore_errors=True)
 
 
 def owned_paths() -> set[str]:
@@ -672,8 +694,16 @@ _HTTP_RE = re.compile(r"\b(?:Error code|status(?: code)?|HTTP)[: ]+([45]\d\d)\b"
 def model_failure(run_dir: Path, node: str) -> tuple[str, str]:
     """(failure_kind, reason) for a failed model step, from
     ``<run_dir>/engine/<node>/status.json``: ``<node>: model step failed — <cause>``."""
+    return model_failure_from(Path(run_dir) / "engine" / node / "status.json", node)
+
+
+def model_failure_from(status_json: Path, node: str) -> tuple[str, str]:
+    """`model_failure` from the engine's status.json for ``node`` at that path."""
     base = f"{node}: model step failed"
-    st = jread(Path(run_dir) / "engine" / node / "status.json", {}) or {}
+    try:
+        st = jread(Path(status_json), {}) or {}
+    except (OSError, ValueError):
+        st = {}
     if not isinstance(st, dict):
         return lg.KIND_MODEL_STEP, base
     fr = str(st.get("failure_reason") or "").strip()
@@ -1547,6 +1577,54 @@ STEP_ENV = {
     "ask_read": ("ASK_DIR",),
     "ask_emit": ("ASK_DIR", "FMT"),
 }
+
+# reweave's steps (pipeline/reweave.dot) live in wiki_weaver.reweave_steps, which builds on
+# this module; each is imported when it runs.
+REWEAVE_STEPS = (
+    "rw_begin",
+    "rw_plan_next",
+    "rw_plan_take",
+    "rw_plan_check",
+    "rw_item_next",
+    "rw_check",
+    "rw_commit",
+    "rw_hold",
+    "rw_record",
+)
+
+
+def _reweave_step(name: str):
+    """A reweave step that, when it stops the run, says why in the run dir (stop.json, which
+    the CLI copies into result.json's errored[]: the engine's logs do not leave Resolve). A
+    StepStop or PlanError is a refusal with a reason, not a crash: its message, and exit 1."""
+
+    def run(*args: str) -> str:
+        from . import reweave, reweave_steps
+
+        try:
+            return reweave_steps.STEPS[name](*args)
+        except (reweave.StepStop, reweave.PlanError) as e:
+            reweave_steps.note_stop(args, name, str(e))
+            print(f"reweave: {name}: {e}", file=sys.stderr)
+            sys.exit(1)
+        except SystemExit as e:
+            if e.code not in (0, None):
+                reweave_steps.note_stop(args, name, f"exited {e.code}")
+            raise
+        except BaseException as e:
+            reweave_steps.note_stop(args, name, f"{type(e).__name__}: {e}")
+            raise
+
+    run.__name__ = name
+    return run
+
+
+STEPS.update({name: _reweave_step(name) for name in REWEAVE_STEPS})
+STEP_ENV.update(
+    {name: ("RUN_DIR", "DRY_RUN", "SOURCES", "PREVIOUS_LENS", "YES") if name == "rw_begin"
+     else ("RUN_DIR",)
+     for name in REWEAVE_STEPS}
+)  # fmt: skip
 
 
 def main(argv: list[str] | None = None) -> None:
