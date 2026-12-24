@@ -299,8 +299,8 @@ def test_an_old_may_take_in_part_of_a_citation_it_leaves_unchanged(wiki: Path):
 
 
 def test_the_editor_keeps_lines_by_number_and_every_other_matching_line_is_counted(wiki: Path):
-    """Acceptance A, run 2: the editor of part e1.2 left one stale remark (Diego Colombo, \"not
-    on the team list\") with no replacement and no word about it. A matching line now gets a
+    """Acceptance A, run 2: the editor of part e1.2 left one stale remark (a person \"not on the
+    team list\") with no replacement and no word about it. A matching line now gets a
     replacement or a keep; a line with neither is a decision the editor did not make."""
     entries = [
         {"page": "a.md", "old": "x", "new": "y"},
@@ -337,7 +337,7 @@ def _pia(wiki: Path) -> rw.Material:
 
 
 def test_material_runs_in_date_order_one_heading_per_month(wiki: Path):
-    """Acceptance A, run 2: Samuel Lee's page cited November for 74 of its 78 citations while
+    """Acceptance A, run 2: one new person page cited November for 74 of its 78 citations while
     its material ran May to November. The material now reads in date order, month by month."""
     add_soil_walk(wiki)
     mat = _pia(wiki)
