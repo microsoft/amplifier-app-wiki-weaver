@@ -151,13 +151,17 @@ correction".*
 | Build 1 of the same change (identical inputs, different run) | $26.25 |
 | Correction test (silence remarks on person pages) | $2.16 |
 | Full 61-question eval scoring (CR2/FR2 arms, 3 runs each) | $104.73 |
+| A-run10 (final-engine build, 8 creates + 4-part edit) | $13.08 |
+| One correction (the U9 gap; 1 edit item) | about $1.32 |
 
 Build cost varies 2–3× across runs of the same plan. The model calls are
-the dominant cost (11 calls for 8 creates and 3 edit parts); the dry-run
-planning call is under $1.
+the dominant cost: 11 calls in A-run9b (8 creates, 3 edit parts), 12 in
+A-run10 (8 creates, 4 edit parts). The dry-run planning call was $0.77 on
+the 5.5 model generation (A-run9b) and $2.69 on 5.6 (A-run10).
 
-*Source: `assessment/reweave-acceptance/REPORT.md`, cost sections across
-"Review fixes 2026-12-15" and "Parity pass 2026-12-08/09".*
+*Sources: `assessment/reweave-acceptance/REPORT.md`, cost sections across
+"Review fixes 2026-12-15" and "Parity pass 2026-12-08/09", and
+`REPORT-run10.md`.*
 
 ---
 
@@ -237,7 +241,7 @@ why, `Pages:` naming the one page) produced a one-item plan; the apply added a
 single cited sentence stating the link, and nothing else changed (history,
 sources and ledger identical, lint 0 errors, re-run exit 3). U9 then passed 3
 of 3 runs with both judges (12 of 12 required checks). Cost about $2.40
-($1.33 reweave, $1.09 eval). Caveat: the correction was written knowing which
+($1.32 reweave: dry run $0.36, apply $0.96; $1.09 eval). Caveat: the correction was written knowing which
 check had failed, and only U9 was re-asked. A first
 dry-run attempt failed in the model provider ("Invalid `signature` in
 `thinking` block"), most likely an outdated provider module; an operator who
@@ -256,8 +260,9 @@ sees this should update the provider before running.
 | Re-run after apply | 6a3fd48 | Exit 3, no commit |
 | Five person questions on the A-run10 wiki | 6a3fd48 | 4 of 5 pass; U9 1 of 3 runs (0.944 of required checks) |
 | One correction for the U9 gap | 6a3fd48 | 1-item plan, 1 cited sentence added; U9 3 of 3 runs (12/12) |
+| Ingest smoke test vs `v4` (4 new sources, one run each) | 1720bac | Same as `v4`: 4/4 converged, exit 0, 0 failed checks, lint 0 errors, same pages and commit shape; only `.gitignore` gains `.wiki/last-reweave.json` |
 | A-run9b (people fix from lens edit) | c1829a2 | 11/11 items, exit 0, 0 lint errors, 0 uncited lines, 1,680/1,680 integrity |
 | Correction test (silence remarks) | 61ddf4f | 208 → 4 remarks, history identical, exit 3 on re-run |
 | 61-question eval | 5dadea2 | pages + sources: reweave 0.749 vs hand-built 0.753; pages only: 0.756 vs 0.755 (j1) |
 
-*Sources: `assessment/reweave-acceptance/REPORT.md` and `REPORT-run10.md`.*
+*Sources: `assessment/reweave-acceptance/REPORT.md`, `REPORT-run10.md`, and `assessment/ingest-smoke-2026-12-27/REPORT.md`.*
