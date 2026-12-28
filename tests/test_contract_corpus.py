@@ -318,3 +318,36 @@ def test_scaffold_removes_gitkeep_an_older_init_left(tmp_path: Path) -> None:
     cli.scaffold(w)
     assert not list(w.rglob(".gitkeep"))
     assert (w / ".wiki/failed/held.md").read_text() == "a held source\n"
+
+
+# 10 (reweave's files) -------------------------------------------------------------------
+def test_c10_reweave_state_and_record_travel(tmp_path: Path) -> None:
+    w = tmp_path / "w"
+    w.mkdir()
+    cli.scaffold(w)
+    ignores = (w / ".gitignore").read_text().splitlines()
+    assert ".wiki/last-reweave.json" in ignores  # like last-run.json: ignored, yet it travels
+    assert not any(x.startswith(".wiki/reweave") for x in ignores)  # committed, and it travels
+    (w / ".wiki/reweave").mkdir()
+    for rel in (".wiki/reweave/applied.json", ".wiki/reweave/plan.md", ".wiki/last-reweave.json"):
+        (w / rel).write_text("{}")
+    there = tmp_path / "elsewhere" / "c"
+    there.parent.mkdir()
+    _pack(w, there)
+    for rel in (".wiki/reweave/applied.json", ".wiki/reweave/plan.md", ".wiki/last-reweave.json"):
+        assert (there / rel).is_file(), rel
+
+
+# 11 -------------------------------------------------------------------------------------
+def test_c11_a_light_correction_parses_and_a_free_form_one_is_taken_whole() -> None:
+    from wiki_weaver.reweave import parse_correction
+
+    c = parse_correction(
+        "What's wrong: a\nFix: b\nWhy: c\nPages: x.md, y\nScope: person pages\n\nA note.\n"
+    )
+    assert (c["form"], c["wrong"], c["fix"], c["why"], c["pages"], c["scope"], c["notes"]) == (
+        "light", "a", "b", "c", ["x.md", "y.md"], "person pages", "A note.",
+    )  # fmt: skip
+    f = parse_correction("Remarks in history are out of date. Why: the lens changed.")
+    assert f["form"] == "free" and f["why"] == "the lens changed." and not f["missing_why"]
+    assert parse_correction("No reason given here.")["missing_why"] is True

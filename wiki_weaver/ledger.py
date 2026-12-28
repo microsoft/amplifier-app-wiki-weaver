@@ -139,7 +139,7 @@ def make_row(
         "reason": reason,
         "failure_kind": failure_kind,
         "failed_to": failed_to,
-        "timestamp": datetime.now().isoformat(timespec="seconds"),  # noqa: DTZ005 (V1: local time)
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
     }
     row.update(extra)
     return row

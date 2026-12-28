@@ -132,7 +132,7 @@ def check_citations(
     known id, one in ``sources`` or in ``known`` (source_id -> filename, from the ledger).
     A job that carries the pages it needs but not every source they quote (Team Pulse's
     shape) can then write to them; a quote from a source whose text is not here is an
-    error only when this write added or changed it.
+    error only when this write added or changed it, whatever else on the wiki quotes it.
     """
     errs: list[str] = []
     fm, body = split_frontmatter(text)
@@ -172,6 +172,47 @@ def check_citations(
         else:
             errs.append(f"{name}: cites unknown source [s{m.group(1)}]")
     return errs
+
+
+LIST_MARK_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+LINKS_ONLY_RE = re.compile(
+    r"^(?:see(?:\s+also)?\b)?[\s,.;:()]*(?:(?:\[\[[^\]\n]+\]\]|and)[\s,.;:()]*)+$", re.IGNORECASE
+)
+TABLE_RULE_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$")
+UNCITED_SHOWN = 40  # lines named in the findings; the rest are counted
+
+
+def check_uncited_lines(name: str, text: str) -> list[str]:
+    """Every paragraph, bullet and table row of the body carries a quoted citation. The
+    exceptions hold no claim: headings, a line that only links pages ("See [[a]], [[b]]."),
+    a table's header and rule rows, comments, rules and code. A page reweave builds is held
+    to this, so every claim on it can be checked against its source; ingest's writes are not
+    (pages it wrote before may hold uncited lines)."""
+    _, body = split_frontmatter(text)
+    lines = body.splitlines()
+    code, _ = fenced(lines)
+    bad = []
+    for i, (line, inside) in enumerate(zip(lines, code, strict=True)):
+        s = line.strip()
+        if inside or not s or s.startswith("#") or CITE_RE.search(line):
+            continue
+        if TABLE_RULE_RE.match(s) or (
+            s.startswith("|") and i + 1 < len(lines) and TABLE_RULE_RE.match(lines[i + 1])
+        ):
+            continue
+        if re.fullmatch(r"<!--.*-->|(?:-{3,}|\*{3,}|_{3,})", s):
+            continue
+        if LINKS_ONLY_RE.match(LIST_MARK_RE.sub("", s)):
+            continue
+        bad.append(s)
+    out = [f'{name}: line without a citation: "{_clip(s, 140)}"' for s in bad[:UNCITED_SHOWN]]
+    if len(bad) > UNCITED_SHOWN:
+        out.append(f"{name}: and {len(bad) - UNCITED_SHOWN} more lines without a citation")
+    return out
+
+
+def _clip(s: str, n: int) -> str:
+    return s if len(s) <= n else s[: n - 3] + "..."
 
 
 def superseded_spans(body: str) -> list[tuple[int, int]]:
@@ -573,6 +614,7 @@ def _kept_for(types: dict | None, text: str) -> list[KeptSection]:
 CHECK_KINDS = (
     ("with no condensing line", "kept_loss"),  # first: their messages quote page text
     ("kept list '", "kept_shape"),
+    ("without a citation", "uncited"),
     ("cites unknown source", "citations"),
     ("quote under 5 words", "short_quote"),
     ("not found verbatim", "citations"),
@@ -645,3 +687,28 @@ def run_page_checks(
         if prior.exists():
             errs += check_content_loss(name, read_text(prior), text, [k.name for k in kept])
     return errs
+
+
+def lint_errors(wiki: Path, known: dict[int, str] | None = None) -> tuple[list[str], list[Path]]:
+    """`wiki-weaver lint`'s findings over the whole wiki, and the pages it read: every page's
+    frontmatter, headings, citations (every quote against its source text: no prior, so none
+    is taken on trust), links and Current state, then index.md's links. No model. With
+    ``known`` (the ledger's ids), a quote from a source whose text is absent is reported as
+    not verifiable rather than as citing an unknown source."""
+    from .ledger import source_versions
+    from .lib import page_files
+
+    sources = source_versions(wiki)
+    errs: list[str] = []
+    pages = page_files(wiki)
+    for p in pages:
+        text = p.read_text(encoding="utf-8", errors="replace")
+        errs += check_frontmatter(p.name, text)
+        errs += check_duplicate_headings(p.name, text)
+        errs += check_citations(p.name, text, sources, None, known)
+        errs += check_links(p.name, text, wiki)
+        errs += check_current_state(p.name, text)
+    idx = Path(wiki) / "index.md"
+    if idx.exists():
+        errs += check_links("index.md", idx.read_text(encoding="utf-8"), wiki)
+    return errs, pages

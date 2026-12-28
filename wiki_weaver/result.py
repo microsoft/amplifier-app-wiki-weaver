@@ -19,6 +19,9 @@ EXIT_USAGE = 2
 EXIT_EMPTY = 3
 EXIT_BLOCKED = 4
 EXIT_FAILED = 5
+# reweave only: some items applied, others failed or left pending, so the wiki is part-applied
+# and its baseline holds. Ingest keeps exit 0 for its `partial` (contract clause 10).
+EXIT_PARTIAL = 6
 EXIT_LOCKED = 75
 
 
@@ -61,6 +64,9 @@ EXIT_FOR_VERDICT = {
 
 # errored[] entries are run-level problems, not sources: each carries one of these kinds.
 ERRORED_KINDS = frozenset({"preflight", "recovery", "usage", "engine", "interrupted"})
+# blocked[] entries: a gate held the run's result. `lint` is reweave's: new `wiki-weaver lint`
+# errors since its plan was made hold the baseline (exit 4).
+BLOCKED_KINDS = frozenset({"lint"})
 
 # failed[].errors keeps at most this many entries; `reason` stays the short summary.
 ERRORS_CAP = 50
