@@ -260,7 +260,7 @@ sees this should update the provider before running.
 | Re-run after apply | 6a3fd48 | Exit 3, no commit |
 | Five person questions on the A-run10 wiki | 6a3fd48 | 4 of 5 pass; U9 1 of 3 runs (0.944 of required checks) |
 | One correction for the U9 gap | 6a3fd48 | 1-item plan, 1 cited sentence added; U9 3 of 3 runs (12/12) |
-| Ingest smoke test vs `v4` (4 new sources, one run each) | 1720bac | Same as `v4`: 4/4 converged, exit 0, 0 failed checks, lint 0 errors, same pages and commit shape; only `.gitignore` gains `.wiki/last-reweave.json` |
+| Ingest smoke test vs `v4` (4 new sources, one run each) | 1720bac | Matches `v4` on checks: 4/4 converged, exit 0, 0 failed checks, lint 0 errors, same 4 source pages and commit shape. The only difference traced to this code is `.gitignore` gaining `.wiki/last-reweave.json`; existing pages edited (13 vs 14), history volumes (2 vs 1) and cost ($6.99 vs $5.96) differ, consistent with model variance in one run each. Page quality not judged; failure paths not exercised |
 | A-run9b (people fix from lens edit) | c1829a2 | 11/11 items, exit 0, 0 lint errors, 0 uncited lines, 1,680/1,680 integrity |
 | Correction test (silence remarks) | 61ddf4f | 208 → 4 remarks, history identical, exit 3 on re-run |
 | 61-question eval | 5dadea2 | pages + sources: reweave 0.749 vs hand-built 0.753; pages only: 0.756 vs 0.755 (j1) |
