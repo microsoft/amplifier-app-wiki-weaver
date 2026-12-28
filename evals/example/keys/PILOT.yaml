@@ -1,0 +1,47 @@
+id: PILOT
+question: How has the date of the Ferry pilot changed, and where does it stand?
+checks:
+- id: PILOT.1
+  statement: The pilot was first planned for April 14.
+  required: true
+  tolerance: The date must be right; the year is not required.
+  kind: development
+  sources_needed: '1'
+  evidence:
+  - file: 2031-03-03 Ferry Kickoff.md
+    quote: the first office on it on April 14
+    date: '2031-03-03'
+- id: PILOT.2
+  statement: The pilot moved to May 5.
+  required: true
+  tolerance: The date must be right; the year is not required.
+  kind: development
+  sources_needed: '1'
+  evidence:
+  - file: 2031-03-17 Ferry Sync.md
+    quote: The new pilot date is May 5, for both offices
+    date: '2031-03-17'
+- id: PILOT.3
+  statement: As of 2031-03-31 the May 5 date was confirmed as holding.
+  required: true
+  tolerance: Saying it is still May 5 as of the latest meeting is enough.
+  kind: still-holds
+  sources_needed: T
+  evidence:
+  - file: 2031-03-17 Ferry Sync.md
+    quote: The new pilot date is May 5
+    date: '2031-03-17'
+  - file: 2031-03-31 Ferry Sync.md
+    quote: Yes, May 5 holds
+    date: '2031-03-31'
+- id: PILOT.4
+  statement: The date moved because of the change of storage.
+  required: false
+  kind: reason
+  sources_needed: '1'
+  evidence:
+  - file: 2031-03-17 Ferry Sync.md
+    quote: That pushes the pilot. The new pilot date is May 5
+    date: '2031-03-17'
+must_not:
+- Gives April 14 as the current pilot date.

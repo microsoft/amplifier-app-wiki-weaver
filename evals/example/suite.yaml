@@ -1,0 +1,45 @@
+# A small made-up suite: five sources about a fictional project and a wiki written from them.
+# Copy this folder to start your own. Paths are relative to this file; $VARS are expanded.
+name: ferry-example
+subject: a small team's work      # "You answer questions about ..."
+today: 2031-04-01                 # what the readers are told
+as_of: 2031-03-31                 # the date the sources run up to
+
+questions: questions.yaml
+keys: keys
+sources: ferry/_sources           # every key quote is checked against these files
+
+arms:
+  sources:                        # what search alone gets
+    label: raw sources only
+    root: ferry
+    include: ["_sources/*.md"]
+    front_door: ["list:_sources"]
+  pages:                          # what the wiki holds on its own
+    label: wiki pages only
+    root: ferry
+    include: ["*.md", "history/*.md"]
+    front_door: [READING.md, index.md]
+  wiki:                           # the wiki as an agent would normally be given it
+    label: wiki pages and raw sources
+    root: ferry
+    include: ["*.md", "history/*.md", "_sources/*.md"]
+    front_door: [READING.md, index.md]
+  key:                            # the ceiling: answers from the passages the keys quote
+    label: key passages only
+    reader: key
+
+default_arms: [sources, pages, wiki, key]
+compare: [sources, wiki]
+
+models:
+  answer:
+    model: claude-sonnet-5-5
+    thinking: {type: between_tools}   # sent as is; leave it out for a model that rejects it
+  judges:                         # use a different model family from the answering model
+    j1: {provider: openai, model: gpt-6.2-astra, effort: medium}
+    j2: {provider: gemini, model: gemini-4-carbon, effort: low}
+  prices:                         # USD per million tokens, list prices in December 2026; estimates only
+    claude-sonnet-5-5: {in: 2.00, out: 10.00, cache_read: 0.10, cache_write: 2.50}
+    gpt-6.2-astra: {in: 8.00, out: 40.00, cache_read: 0.40}
+    gemini-4-carbon: {in: 4.00, out: 20.00, cache_read: 0.20}

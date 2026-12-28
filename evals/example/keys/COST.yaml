@@ -1,0 +1,17 @@
+id: COST
+question: How much did the full test import on the rented machine cost?
+checks:
+- id: COST.1
+  statement: The full test import cost $41.20.
+  required: true
+  tolerance: Exactly $41.20; no other amount.
+  kind: what
+  sources_needed: '1'
+  evidence:
+  - file: 2031-03-10 Ferry Chat.md
+    quote: the full test import on the rented machine cost $41.20
+    date: '2031-03-10'
+must_not:
+- Gives any amount other than $41.20 for the test import.
+notes: 'A single fact that the wiki pages leave out on purpose: an arm that sees only pages should fail
+  it.'

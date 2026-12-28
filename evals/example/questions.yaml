@@ -1,0 +1,19 @@
+questions:
+- id: STORAGE
+  scenario: explain a decision
+  question: What does Ferry store its data in, why, and is that what the team first chose?
+- id: OWNER
+  scenario: understand an area
+  question: Who owns the Ferry importer now, and who had it before?
+- id: PILOT
+  scenario: catch me up
+  question: How has the date of the Ferry pilot changed, and where does it stand?
+- id: COST
+  scenario: control
+  question: How much did the full test import on the rented machine cost?
+- id: EXPORT
+  scenario: missing or conflicting
+  question: When did the team decide to add spreadsheet export to Ferry?
+- id: USABLE
+  scenario: what can I use
+  question: What part of Ferry can the harbour offices use today, and how?

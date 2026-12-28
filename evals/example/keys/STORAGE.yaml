@@ -1,0 +1,47 @@
+id: STORAGE
+question: What does Ferry store its data in, why, and is that what the team first chose?
+checks:
+- id: STORAGE.1
+  statement: Ferry stores its data in Postgres.
+  required: true
+  tolerance: Naming Postgres as the current storage is enough.
+  kind: state
+  sources_needed: N
+  evidence:
+  - file: 2031-03-17 Ferry Sync.md
+    quote: We're moving Ferry from SQLite to Postgres
+    date: '2031-03-17'
+  - file: 2031-03-31 Ferry Sync.md
+    quote: the data is in Postgres
+    date: '2031-03-31'
+- id: STORAGE.2
+  statement: The reason is that two offices will be writing at the same time.
+  required: true
+  tolerance: 'Paraphrase OK: concurrent writes, or avoiding locking with two offices.'
+  kind: reason
+  sources_needed: '1'
+  evidence:
+  - file: 2031-03-17 Ferry Sync.md
+    quote: because two offices will be writing at once
+    date: '2031-03-17'
+- id: STORAGE.3
+  statement: The team first chose SQLite.
+  required: true
+  tolerance: Naming SQLite as the earlier choice is enough; dates are not required.
+  kind: later-overrides
+  sources_needed: T
+  evidence:
+  - file: 2031-03-03 Ferry Kickoff.md
+    quote: let's go with SQLite for now
+    date: '2031-03-03'
+- id: STORAGE.4
+  statement: Tobias Lund objected to the move.
+  required: false
+  kind: alternative
+  sources_needed: '1'
+  evidence:
+  - file: 2031-03-17 Ferry Sync.md
+    quote: Postgres is a week of setup and somebody has to look after a server
+    date: '2031-03-17'
+must_not:
+- States that Ferry currently stores its data in SQLite.
