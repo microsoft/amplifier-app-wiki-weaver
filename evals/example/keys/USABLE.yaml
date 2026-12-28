@@ -1,0 +1,34 @@
+id: USABLE
+question: What part of Ferry can the harbour offices use today, and how?
+checks:
+- id: USABLE.1
+  statement: The offices can use the import command.
+  required: true
+  tolerance: '''Import'' or ''the importer'' is enough.'
+  kind: status
+  sources_needed: '1'
+  evidence:
+  - file: 2031-03-31 Ferry Sync.md
+    quote: You run "ferry import" with the folder of spreadsheets
+    date: '2031-03-31'
+- id: USABLE.2
+  statement: It is used by running 'ferry import' with a folder of spreadsheets.
+  required: true
+  tolerance: Naming the command is enough.
+  kind: how-to
+  sources_needed: '1'
+  evidence:
+  - file: 2031-03-31 Ferry Sync.md
+    quote: You run "ferry import" with the folder of spreadsheets
+    date: '2031-03-31'
+- id: USABLE.3
+  statement: Search is not available to the offices yet.
+  required: false
+  kind: status
+  sources_needed: '1'
+  evidence:
+  - file: 2031-03-31 Ferry Sync.md
+    quote: Search is still only on my machine
+    date: '2031-03-31'
+must_not:
+- States that the offices can use search today.

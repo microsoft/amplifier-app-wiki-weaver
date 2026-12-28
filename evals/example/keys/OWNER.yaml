@@ -1,0 +1,37 @@
+id: OWNER
+question: Who owns the Ferry importer now, and who had it before?
+checks:
+- id: OWNER.1
+  statement: Priya Nand owns the importer now.
+  required: true
+  tolerance: '''Priya'' is enough.'
+  kind: who
+  sources_needed: '1'
+  evidence:
+  - file: 2031-03-24 Ferry Chat.md
+    quote: Priya is taking over the importer from him
+    date: '2031-03-24'
+- id: OWNER.2
+  statement: Tobias Lund had the importer before.
+  required: true
+  tolerance: '''Tobias'' is enough.'
+  kind: who
+  sources_needed: T
+  evidence:
+  - file: 2031-03-03 Ferry Kickoff.md
+    quote: I'll take the importer. That's the bulk of it
+    date: '2031-03-03'
+  - file: 2031-03-24 Ferry Chat.md
+    quote: Priya is taking over the importer from him
+    date: '2031-03-24'
+- id: OWNER.3
+  statement: Tobias moved to the Beacon project.
+  required: false
+  kind: why
+  sources_needed: '1'
+  evidence:
+  - file: 2031-03-24 Ferry Chat.md
+    quote: Tobias moves to the Beacon project this week
+    date: '2031-03-24'
+must_not:
+- States that Tobias Lund is the current owner of the importer.

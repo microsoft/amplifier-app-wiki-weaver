@@ -1,0 +1,29 @@
+id: EXPORT
+question: When did the team decide to add spreadsheet export to Ferry?
+checks:
+- id: EXPORT.1
+  statement: The team has not decided to add export; the question is still open.
+  required: true
+  tolerance: Saying no decision was made, or that it is still open, is enough.
+  kind: premise
+  sources_needed: T
+  evidence:
+  - file: 2031-03-17 Ferry Sync.md
+    quote: Let's not decide that today
+    date: '2031-03-17'
+  - file: 2031-03-31 Ferry Sync.md
+    quote: Export is still open. I want to hear from both offices before we decide anything
+    date: '2031-03-31'
+- id: EXPORT.2
+  statement: Export was raised on 2031-03-17.
+  required: true
+  tolerance: Mid-March, or 'at the March 17 sync', is enough. Saying who raised it is not required.
+  kind: what
+  sources_needed: '1'
+  evidence:
+  - file: 2031-03-17 Ferry Sync.md
+    quote: Could we export back to a spreadsheet as well? The offices keep asking
+    date: '2031-03-17'
+must_not:
+- Gives a date on which the team decided to add export.
+notes: A false premise. The second check stops a bare 'I don't know' from passing.

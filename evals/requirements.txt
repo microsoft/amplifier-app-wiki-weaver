@@ -1,0 +1,4 @@
+pyyaml>=6
+anthropic>=0.98
+openai>=2.29
+google-genai>=1.69
