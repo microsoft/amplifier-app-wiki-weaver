@@ -786,8 +786,11 @@ def _reweave_reason(data: dict) -> str:
 
 
 def _reweave_warnings(data: dict, rows: list[dict], notes: list[str], more: list[str]) -> list[str]:
-    """What a person should look at though the run did what it could: notes, a recovery, and
-    what each applied item reported rather than held (the plan and log name each one)."""
+    """What a person should look at though the run did what it could: notes, a recovery, what
+    each applied item reported rather than held (the plan and log name each one), and items no
+    pass got to, with why the run ended before them."""
+    from .reweave import MAX_PASSES
+
     out = [*notes, *more]
     for r in rows:
         if r.get("status") != "converged":
@@ -801,15 +804,35 @@ def _reweave_warnings(data: dict, rows: list[dict], notes: list[str], more: list
             months = ", ".join(str(m[0]) for m in r["months_not_cited"])
             out.append(f"{sid}: the new page cites nothing from {months}")
     pending = (data.get("items") or {}).get("pending")
-    if pending and data["verdict"] in ("partial", "blocked"):
-        out.append(f"{pending} item(s) left pending (at most 25 run per invocation): run again")
+    if pending and data["verdict"] in ("partial", "failed", "blocked"):
+        why = (
+            f"the run stopped at its limit of {MAX_PASSES} passes"
+            if data["passes"] >= MAX_PASSES
+            else "the run stopped because its last pass applied none of the items it tried"
+        )
+        out.append(f"{pending} item(s) left pending ({why}): run again")
     return out
 
 
-def _reweave_stop_reason(run_dir: Path, trace: list[dict], rc: int) -> str:
-    """Why the engine stopped, from what the run left: the step's own reason (stop.json),
-    else the last node that failed (a model step's cause from its status.json), else the
-    engine's exit code."""
+def _left_for_another_pass(corpus: Path, rows: list[dict], new: list[dict], passes: int) -> int:
+    """How many items a reweave goes on to in another pass over the same plan; 0 when it ends
+    here. It ends when it has tried every item (``rows`` holds one row per item tried), when the
+    pass that just ended applied none (``new``, its rows: whatever failed them all would most
+    likely fail the next ones too), or after MAX_PASSES."""
+    from . import reweave as rw
+
+    plan = rw.plan_or_none(corpus)  # None once a completed plan is recorded
+    if plan is None or passes >= rw.MAX_PASSES:
+        return 0
+    if not any(r.get("status") == "converged" for r in new):
+        return 0
+    return len(rw.items_left(plan, {r["source"] for r in rows}))
+
+
+def _reweave_stop_reason(run_dir: Path, engine_dir: Path, trace: list[dict], rc: int) -> str:
+    """Why the engine stopped, from what its pass left (its logs in ``engine_dir``): the step's
+    own reason (stop.json), else the last node that failed (a model step's cause from its
+    status.json), else the engine's exit code."""
     from .reweave import jread
     from .reweave_steps import STOP, model_failure
 
@@ -824,7 +847,7 @@ def _reweave_stop_reason(run_dir: Path, trace: list[dict], rc: int) -> str:
     if failed:
         if failed[-1] in ("plan", "build", "edit"):
             return model_failure(run_dir, failed[-1])[1]
-        fatal = _engine_git_fatal(run_dir / "engine", trace)
+        fatal = _engine_git_fatal(engine_dir, trace)
         return f"{failed[-1]} failed" + (f": {fatal}" if fatal else "")
     return f"the engine exited {rc}"
 
@@ -862,7 +885,7 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
     notes: list[str] = []
     warnings: list[str] = []
     triggers: list[dict] = []
-    state: dict = {"verdict": None, "mode": None, "touched": False}
+    state: dict = {"verdict": None, "mode": None, "touched": False, "passes": 0}
 
     def record(status: str) -> dict:
         rows = jlines(run_dir / "changes.jsonl") if run_dir else []
@@ -892,6 +915,7 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
                 "trigger": triggers,
                 "plan_id": rec.get("plan_id") or plan.get("plan_id"),
                 "items": rec.get("counts") or (rw.plan_counts(plan) if plan else {}),
+                "passes": state["passes"],
                 "pages_created": sorted(
                     {
                         p
@@ -926,6 +950,15 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
         data["reason"] = _reweave_reason(data)
         data["warnings"] = _reweave_warnings(data, rows, notes, warnings)
         return data
+
+    def in_flight(run_dir: Path) -> None:
+        """Save the record of a run whose engine is about to start, with what its earlier passes
+        did. The copy that travels says so too: a package from a run killed outright (SIGKILL,
+        so nothing recovered or recorded) carries this in_progress record, never the last
+        finished run's `final` one."""
+        data = record("in_progress")
+        rs.write(run_dir / "result.json", data)
+        rs.write(corpus / rw.LAST_REL, data)
 
     def done(code: int | None = None) -> int:
         data = record("final")
@@ -1057,12 +1090,6 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
             print(f"wiki-weaver: {t.title}", file=sys.stderr)
         if pending:
             print("wiki-weaver: a plan is pending in .wiki/reweave/plan.json", file=sys.stderr)
-        inflight = record("in_progress")
-        rs.write(run_dir / "result.json", inflight)
-        # the copy that travels says so too: a package from a run killed outright (SIGKILL, so
-        # nothing recovered or recorded) carries this in_progress record, never the last
-        # finished run's `final` one
-        rs.write(corpus / rw.LAST_REL, inflight)
         params = {
             "run_dir": str(run_dir),
             "dry_run": "1" if a.dry_run else "0",
@@ -1071,25 +1098,44 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
             if a.previous_lens
             else "-",
             "yes": "1" if a.yes else "0",
+            "cap": str(rw.MAX_ITEMS_PER_RUN),
         }
-        rc = run_graph(
-            "reweave",
-            corpus,
-            params,
-            run_dir / "engine",
-            log_file=run_dir / "engine.log",
-            own_group=True,
-        )
-        trace = _trace(run_dir / "engine")
-        if rc != 0 or any(
-            t.get("status") != "success" for t in trace if t.get("node_id") == "stop"
-        ):
-            why = _reweave_stop_reason(run_dir, trace, rc)
-            errored.append(
-                {
-                    "kind": "engine",
-                    "reason": f"engine stopped: {why} (logs: .wiki/runs/{run_id}/engine.log)",
-                }
+        # One pass is one engine run, which tries at most `cap` items; the run makes passes until
+        # its plan is done. They share the run dir, because the plan, its log entry and its
+        # history are named for the run, and the items a pass tried are not tried again by the next.
+        rows: list[dict] = []
+        while True:
+            in_flight(run_dir)
+            (run_dir / "record.json").unlink(missing_ok=True)  # the last pass's: stale from here
+            state["passes"] += 1
+            engine_dir = run_dir / "engine" / f"pass-{state['passes']:02d}"
+            rc = run_graph(
+                "reweave",
+                corpus,
+                params,
+                engine_dir,
+                log_file=run_dir / "engine.log",
+                own_group=True,
+            )
+            trace = _trace(engine_dir)
+            if rc != 0 or any(
+                t.get("status") != "success" for t in trace if t.get("node_id") == "stop"
+            ):
+                why = _reweave_stop_reason(run_dir, engine_dir, trace, rc)
+                errored.append(
+                    {
+                        "kind": "engine",
+                        "reason": f"engine stopped: {why} (logs: .wiki/runs/{run_id}/engine.log)",
+                    }
+                )
+                break
+            before, rows = len(rows), jlines(run_dir / "changes.jsonl")
+            left = _left_for_another_pass(corpus, rows, rows[before:], state["passes"])
+            if not left:
+                break
+            print(
+                f"wiki-weaver: pass {state['passes']} done, {left} item(s) left: starting another",
+                file=sys.stderr,
             )
         _recover_after(corpus, errored, warnings)
         state["mode"] = (rw.jread(run_dir / "options.json", {}) or {}).get("mode")

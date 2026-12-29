@@ -1620,11 +1620,9 @@ def _reweave_step(name: str):
 
 
 STEPS.update({name: _reweave_step(name) for name in REWEAVE_STEPS})
-STEP_ENV.update(
-    {name: ("RUN_DIR", "DRY_RUN", "SOURCES", "PREVIOUS_LENS", "YES") if name == "rw_begin"
-     else ("RUN_DIR",)
-     for name in REWEAVE_STEPS}
-)  # fmt: skip
+STEP_ENV.update({name: ("RUN_DIR",) for name in REWEAVE_STEPS})
+STEP_ENV["rw_begin"] = ("RUN_DIR", "DRY_RUN", "SOURCES", "PREVIOUS_LENS", "YES")
+STEP_ENV["rw_item_next"] = ("RUN_DIR", "CAP")
 
 
 def main(argv: list[str] | None = None) -> None:

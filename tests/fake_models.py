@@ -12,6 +12,7 @@ the corpus and writes what its box node writes; WW_FAKE_MODE (comma-separated) c
                      nothing in its place (the retry decides it)
     miss-always      every edits.json leaves it out (listed as left with no decision)
     keep-kettle      the editor keeps the kettle page's matching line instead of editing it
+    no-edits:<page>  the editor writes nothing for an item on that page (the item is held)
     wide-on-retry    sent back for months it does not cite, the builder adds the February
                      soil walk (tests/rwfix.py add_soil_walk)
     rewrite-other    the editor also rewrites a line no pattern matches and adds an uncited
@@ -172,6 +173,8 @@ def edit(c: Path) -> bool:
     text = (work / "item.md").read_text()
     rules = next(v for k, v in REMARKS.items() if k in text.split("## How to edit")[0])
     mode = _mode()
+    if any(f"no-edits:{p}" in mode for p in re.findall(r"^### (.+)$", text, re.MULTILINE)):
+        return True
     edits, page = [], None
     for line in text.splitlines():
         if line.startswith("### "):

@@ -30,6 +30,7 @@ import json
 import re
 import statistics
 from collections import Counter
+from collections.abc import Collection
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -60,7 +61,8 @@ LAST_REL = ".wiki/last-reweave.json"
 CURRENT = "rw_current.json"  # the item in flight, in .wiki/work/
 DATA = Path(__file__).resolve().parent / "data" / "reweave"
 
-MAX_ITEMS_PER_RUN = 25  # the engine bounds steps per run; the rest stay pending
+MAX_ITEMS_PER_RUN = 25  # items per engine run, which bounds its steps: one pass of a reweave
+MAX_PASSES = 20  # passes per reweave: a safety ceiling (500 items), not a budget
 PART_MAX_PAGES = 40  # an edit call reads at most this many pages' matches...
 PART_MAX_CHARS = 150_000  # ...and this many characters of matched lines
 EDIT_MAX_PAGES = 200  # an edit item matching more pages is refused as too broad
@@ -1138,6 +1140,13 @@ def plan_counts(plan: dict) -> dict[str, int]:
         "pending": c[PENDING],
         "dropped": len(plan.get("dropped", [])),
     }
+
+
+def items_left(plan: dict, tried: Collection[str]) -> list[dict]:
+    """The items a run has still to try, creates first: the pending ones, and those that
+    failed in an earlier run. ``tried`` holds the ids it has tried: it tries each once."""
+    left = [i for i in plan["items"] if i["status"] in RUNNABLE and i["id"] not in tried]
+    return sorted(left, key=lambda i: i["kind"] != "create")
 
 
 def plan_complete(plan: dict) -> bool:
