@@ -84,12 +84,13 @@ cleared.
 Coordinate every merge with the Team Pulse pin bump:
 
 1. Merge to `v4`.
-2. Wait for staging to refresh (~20 minutes). Run a V4 job on staging and read the
-   `wiki_weaver_version` field from `result.json` or `.wiki/last-run.json` — it
-   holds the build string (e.g. `wiki-weaver 2026.11.11-0d8f01e`). See
-   `contracts/cli-surface.v1.md` clause 12.
+2. Wait for staging to refresh (~20 minutes). Run a V4 job on staging and read
+   `wiki_weaver_cli_version` from the resolver's completion payload: it is the full
+   `--version` output, e.g. `wiki-weaver 2026.11.11-0d8f01e`, and it is the field
+   Team Pulse compares. (`wiki_weaver_version` in `result.json` holds the same build
+   without the `wiki-weaver ` prefix; see `contracts/cli-surface.v1.md` clause 12.)
 3. The Team Pulse operator sets `TEAM_PULSE_CONVERSATION_V4_CLI_BUILD` to that
-   exact string and clears any blocked job.
+   exact string, prefix included, and clears any blocked job.
 4. After the next 06:00 UTC production refresh, verify that the next V4 job lands.
 
 **Batch changes** when possible — each merge requires a pin bump. Avoid merging
@@ -106,9 +107,9 @@ clause 4).
 
 | Location | Field | Notes |
 |---|---|---|
-| `result.json` (per-run, under `.wiki/runs/`) | `wiki_weaver_version` | The `--version` string. |
+| Resolver completion payload (in Resolve) | `wiki_weaver_cli_version` | Full `--version` output, `wiki-weaver YYYY.MM.DD-<sha>`. What Team Pulse compares with its pin. |
+| `result.json` (per-run, under `.wiki/runs/`) | `wiki_weaver_version` | The `--version` string without the `wiki-weaver ` prefix. |
 | `.wiki/last-run.json` (travels with the corpus) | `wiki_weaver_version` | Copy of the latest `result.json`. |
-| Resolver completion payload (in Resolve) | See resolver docs | The result is passed verbatim; the resolver may add its own fields. |
 
 ## Pull Requests
 
