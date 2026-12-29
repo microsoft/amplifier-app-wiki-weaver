@@ -136,7 +136,8 @@ contract fixes what callers touch so the engine can change freely underneath.
   null) from the moment its engine starts until the run ends. A caller gates on that file,
   not on the exit code: the wiki is in line with its lens only when `status` is `final`,
   `outcome` is `applied` (`baseline_advanced` true) and `failed[]` is empty. `ingest-*`
-  results and `last-run.json` are unchanged by it.
+  results and `last-run.json` are unchanged by it. In Resolve the weaver resolver runs
+  `reweave --wiki <dir> --yes --replan`: one job that plans and applies, with no review.
 - Other verbs (`lint`, `migrate`, `schedule`, `supervise`) and unlisted flags —
   promoted when a caller outside this repository uses one.
 - Human-readable stdout and stderr — never promoted; parse `--json` and files.

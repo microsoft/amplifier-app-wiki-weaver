@@ -29,7 +29,9 @@ job) and a future maintainer reading the engine code.
 ## How to run it
 
 Ingest starts tracking the lens, you edit the lens, ingest says a reweave is
-suggested, and you plan it, read the plan and apply it.
+suggested, and you plan it, read the plan and apply it. That is the flow at the
+command line. In Resolve, steps 4 and 5 are one job with no review: see
+[In Resolve](#in-resolve).
 
 ### 1. Ingest starts tracking
 
@@ -111,7 +113,8 @@ stops suggesting a reweave.
 wiki-weaver reweave --wiki ./corpus --yes
 ```
 
-Plans and applies in one run. Skips the review step.
+Plans and applies in one run. Skips the review step. If a plan is already
+pending, `--yes` applies that one as it stands; add `--replan` to plan afresh.
 
 ### Discard a plan and replan
 
@@ -121,6 +124,27 @@ wiki-weaver reweave --wiki ./corpus --dry-run --replan
 
 `--replan` discards the pending plan and plans again. It requires either
 `--dry-run` (plan for review) or `--yes` (plan and apply).
+
+### In Resolve
+
+In Resolve a reweave is **one job that plans and applies**. The weaver resolver
+runs:
+
+```
+wiki-weaver reweave --wiki <corpus> --yes --replan
+```
+
+- **There is no review step.** The plan the run applied comes back with the wiki,
+  as `.wiki/reweave/plan.md` and as an output file, `reweave_plan.md`.
+- **`--replan` makes every job plan from scratch.** A plan already in the corpus,
+  such as one from a `--dry-run`, is discarded, along with any `skipped` in it.
+- **If a job ends `partial`, run another.** It plans what is left. If it ends
+  `blocked`, fix the lint errors first: the discarded plan held the list of new
+  ones, so the next job takes them as old.
+- **Keep the wiki from before the job,** to go back to if you do not like the
+  result.
+
+Reviewing first (`--dry-run`, then apply) remains an option at the command line.
 
 ### Set the baseline by hand
 
