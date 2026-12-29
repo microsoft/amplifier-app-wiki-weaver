@@ -1,10 +1,10 @@
 # Reweave — Results
 
 Reweave matches the quality of a hand-built fix, automatically and with every
-citation checked. On the full 61-question eval, a wiki fixed by reweave scored
-0.749 (pages + sources, judge 1) against 0.753 for the hand-built fix, and
-0.756 against 0.755 on pages only. The unfixed wiki scored 0.716 (pages +
-sources): the people fix raised it by about 3 to 4 points of required-check
+citation checked. On the full 60-question eval, a wiki fixed by reweave scored
+0.754 (pages + sources, judge 1) against 0.758 for the hand-built fix, and
+0.758 against 0.752 on pages only. The unfixed wiki scored 0.719 (pages +
+sources): the people fix raised it by about 4 points of required-check
 share whether done by hand or by reweave, and on the five person questions it
 went from 0.833 to 1.000. The final engine passed a full acceptance run
 (A-run10) on 2026-12-23.
@@ -56,9 +56,13 @@ then apply.
 *Source: `assessment/reweave-acceptance/REPORT.md`, section "Review fixes
 2026-12-15", subsection "A-run9b".*
 
-### Eval quality (61-question eval, parity pass build 1)
+### Eval quality (60-question eval, parity pass build 1)
 
-The eval scores a wiki by asking 61 questions (each graded ×3 runs), counting
+*Corrected 2026-12-28: these scores first covered 61 questions. One was a placeholder that
+readers were never properly asked, so it was removed and the scores recalculated. The
+conclusion is the same.*
+
+The eval scores a wiki by asking 60 questions (each graded ×3 runs), counting
 the share of required checks the answers meet. "Pages + sources" means the
 answering agent reads both the wiki pages and the retained source files;
 "pages only" reads only the pages. Judge 1 is the primary judge.
@@ -68,17 +72,17 @@ only.
 
 | Arm | Description | Req. share j1 |
 |---|---|---|
-| F | Unfixed V4 wiki (no person pages for 8 people), pages + sources | 0.716 |
-| FP | Hand-built people fix, pages + sources | 0.753 |
-| FR2 | Reweave build 1, pages + sources | 0.749 |
-| CP | Hand-built people fix, pages only | 0.755 |
-| CR2 | Reweave build 1, pages only | 0.756 |
+| F | Unfixed V4 wiki (no person pages for 8 people), pages + sources | 0.719 |
+| FP | Hand-built people fix, pages + sources | 0.758 |
+| FR2 | Reweave build 1, pages + sources | 0.754 |
+| CP | Hand-built people fix, pages only | 0.752 |
+| CR2 | Reweave build 1, pages only | 0.758 |
 
-**What this means.** Reweave and the hand-built fix score the same: 0.749
-against 0.753 with pages + sources, 0.756 against 0.755 with pages only. Both
-beat the unfixed wiki (0.716) by about 3 to 4 points. The gaps between reweave
+**What this means.** Reweave and the hand-built fix score the same: 0.754
+against 0.758 with pages + sources, 0.758 against 0.752 with pages only. Both
+beat the unfixed wiki (0.719) by about 4 points. The gaps between reweave
 and the hand-built fix are smaller than the gaps between two reweave builds
-of the same change (the earlier build FR scored 0.720).
+of the same change (the earlier build FR scored 0.726).
 
 *Sources: F arm from `assessment/runs/full-2026-12-02/summary.csv`; CP and
 FP from `assessment/runs/people-2026-12-03/summary.csv`; CR2 and FR2 from
@@ -221,7 +225,7 @@ Cost: $13.08 for the build (dry run $2.69, apply $10.39), against $10.38 for
 A-run9b. The model also moved from the 5.5 to the 5.6 generation between the
 two runs.
 
-Not checked on this engine: the full 61-question eval, SIGKILL, and a kill
+Not checked on this engine: the full 60-question eval, SIGKILL, and a kill
 after a page is placed.
 
 ### Person questions on the final engine, and a correction
@@ -263,6 +267,6 @@ sees this should update the provider before running.
 | Ingest smoke test vs `v4` (4 new sources, one run each) | 1720bac | Matches `v4` on checks: 4/4 converged, exit 0, 0 failed checks, lint 0 errors, same 4 source pages and commit shape. The only difference traced to this code is `.gitignore` gaining `.wiki/last-reweave.json`; existing pages edited (13 vs 14), history volumes (2 vs 1) and cost ($6.99 vs $5.96) differ, consistent with model variance in one run each. Page quality not judged; failure paths not exercised |
 | A-run9b (people fix from lens edit) | c1829a2 | 11/11 items, exit 0, 0 lint errors, 0 uncited lines, 1,680/1,680 integrity |
 | Correction test (silence remarks) | 61ddf4f | 208 → 4 remarks, history identical, exit 3 on re-run |
-| 61-question eval | 5dadea2 | pages + sources: reweave 0.749 vs hand-built 0.753; pages only: 0.756 vs 0.755 (j1) |
+| 60-question eval | 5dadea2 | pages + sources: reweave 0.754 vs hand-built 0.758; pages only: 0.758 vs 0.752 (j1) |
 
 *Sources: `assessment/reweave-acceptance/REPORT.md`, `REPORT-run10.md`, and `assessment/ingest-smoke-2026-12-27/REPORT.md`.*
