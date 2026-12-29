@@ -62,7 +62,10 @@ CURRENT = "rw_current.json"  # the item in flight, in .wiki/work/
 DATA = Path(__file__).resolve().parent / "data" / "reweave"
 
 MAX_ITEMS_PER_RUN = 25  # items per engine run (the engine bounds its steps): one pass
-MAX_PASSES = 20  # passes per reweave: a safety ceiling (500 items), not a budget
+# Passes per reweave: a cost guard (4 x 25 = 100 items, roughly $130), not a budget. A plan
+# that is not finished stops with items pending and says so. Raise it here (and redeploy) for
+# a deliberately large lens change; see docs/REWEAVE.md "Long plans".
+MAX_PASSES = 4
 PART_MAX_PAGES = 40  # an edit call reads at most this many pages' matches...
 PART_MAX_CHARS = 150_000  # ...and this many characters of matched lines
 EDIT_MAX_PAGES = 200  # an edit item matching more pages is refused as too broad

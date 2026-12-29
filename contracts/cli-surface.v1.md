@@ -119,7 +119,7 @@ contract fixes what callers touch so the engine can change freely underneath.
   in a job without `_sources/` is refused (its quotes could not be checked; edits that add no
   quote go on). One run finishes the plan, however long it is: it works in passes of at most 25
   items, on the one plan and under the one lock, and starts the next by itself. Unless it is
-  stopped, it leaves items pending only when a pass applies nothing or after 20 passes. A long
+  stopped, it leaves items pending only when a pass applies nothing or after `MAX_PASSES` (4) passes, a cost guard of 100 items that maintainers can raise. A long
   plan takes proportionally longer: about $1.30 and 5 minutes per new page, as an order of
   magnitude. Exit codes: 0 the plan is applied and recorded (the baseline advanced), a plan
   written by `--dry-run`, or the baseline marked; 1 infrastructure, preflight, a wiki that is

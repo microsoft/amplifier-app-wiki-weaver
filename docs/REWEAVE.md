@@ -161,10 +161,13 @@ when:
 - **a pass applied nothing.** When all the items a pass tried failed, the next ones
   most likely would too (no source text, a model that is down), and each costs up to
   two model calls;
-- **it has made 20 passes** (500 items). This is a safety ceiling, not a budget.
+- **it has made 4 passes** (100 items, roughly $130). This is a cost guard, so a run that
+  goes wrong cannot spend without limit. To allow more for a deliberately large lens change,
+  raise `MAX_PASSES` in `wiki_weaver/reweave.py` and redeploy; each pass is up to 25 items,
+  about $1.30 and 5 minutes per new page.
 
 The last two can leave items `pending`. `warnings[]` then says how many and why, and
-the baseline holds. After 20 passes, run again. After a pass that applied nothing, fix
+the baseline holds. After the ceiling, run again, or raise `MAX_PASSES` first. After a pass that applied nothing, fix
 the cause first: the next run starts with the same items.
 
 An item is tried once a run: one that fails waits for the next run, whichever pass it
