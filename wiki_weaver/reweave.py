@@ -16,6 +16,10 @@ data/reweave/), checks the items it gets back (`check`) and records what was app
 (`record`). Shipped: `lens` (lens.md against the last applied lens) and `corrections`
 (lens/corrections/*.md against the applied set). Feedback and dreaming are later planners on
 the same core.
+
+`wiki-weaver ingest` starts and watches this: it records the baseline of a wiki that has none
+(`mark_applied`) and reports what changed since (`changed_since_baseline`). Only a completed
+plan, or `--mark-applied`, moves a baseline that exists.
 """
 
 from __future__ import annotations
@@ -193,10 +197,42 @@ def current_corrections(wiki: Path) -> dict[str, str]:
     return out
 
 
-def mark_applied(wiki: Path, run_id: str, how: str = "mark-applied") -> list[str]:
-    """Record the current lens and corrections as applied: no model, no page change (the
-    bootstrap, or a fix made by hand). A pending plan is discarded. Returns the paths
-    written."""
+def unapplied_corrections(current: dict[str, str], state: dict) -> dict[str, str]:
+    """{file name: "new" or "changed"} for each of the ``current`` corrections (name to
+    sha256) that ``state`` (applied.json) does not record as applied as it stands."""
+    done = state.get("corrections")
+    done = done if isinstance(done, dict) else {}
+    out = {}
+    for name, sha in current.items():
+        if done.get(name) != sha:
+            out[name] = "changed" if name in done else "new"
+    return out
+
+
+LENS_CHANGED = "lens.md changed since the wiki was last brought in line"
+
+
+def changed_since_baseline(wiki: Path) -> list[str]:
+    """Why a reweave is suggested, one line per change: what the planners below would be
+    triggered by, compared by sha256 alone, so an ingest can ask on every run. A removed
+    correction is no reason (removing one undoes nothing). [] when nothing changed, or when
+    there is no baseline."""
+    if not has_baseline(wiki):
+        return []
+    old = applied_lens(wiki)
+    out = []
+    if old is not None and sha256_text(old) != sha256_text(lens_text(wiki)):
+        out.append(LENS_CHANGED)
+    changed = unapplied_corrections(current_corrections(wiki), read_state(wiki))
+    return out + [f"{kind} correction: {name}" for name, kind in changed.items()]
+
+
+def mark_applied(
+    wiki: Path, run_id: str, how: str = "mark-applied", keep_plan: bool = False
+) -> list[str]:
+    """Record the current lens and corrections as applied: no model, no page change (an
+    ingest does it for a wiki that has no baseline, an owner after a fix made by hand). A
+    pending plan is discarded unless ``keep_plan``. Returns the paths written."""
     wiki = Path(wiki)
     text = lens_text(wiki)
     state = read_state(wiki)
@@ -207,11 +243,13 @@ def mark_applied(wiki: Path, run_id: str, how: str = "mark-applied") -> list[str
     state.setdefault("history", []).append(
         {"at": now_iso(), "run_id": run_id, "how": how, "lens_sha256": sha256_text(text)}
     )
-    atomic_write_text(wiki / LENS_APPLIED_REL, text, 0o644)
     write_state(wiki, state)
+    # last, because it is what has_baseline looks for: a run killed in between leaves no
+    # baseline, never one that has lost its corrections
+    atomic_write_text(wiki / LENS_APPLIED_REL, text, 0o644)
     paths = [APPLIED_REL, LENS_APPLIED_REL]
     plan = wiki / PLAN_REL
-    if plan.exists():
+    if plan.exists() and not keep_plan:
         plan.unlink()
         paths.append(PLAN_REL)
     return paths
@@ -372,14 +410,11 @@ class CorrectionsPlanner(Planner):
         cur = current_corrections(wiki)
         done = state.get("corrections") or {}
         out = []
-        for name, sha in cur.items():
-            if done.get(name) == sha:
-                continue
+        for name, kind in unapplied_corrections(cur, state).items():
             text = read_text(Path(wiki) / "lens" / "corrections" / name)
             c = parse_correction(text)
-            kind = "changed" if name in done else "new"
             body = render_correction(name, text, c)
-            out.append(Trigger(self.name, name, sha, f"correction {kind}: {name}", body))
+            out.append(Trigger(self.name, name, cur[name], f"correction {kind}: {name}", body))
         for name in sorted(set(done) - set(cur)):
             out.append(
                 Trigger(self.name, name, str(done[name]), f"correction removed: {name}", "", True)

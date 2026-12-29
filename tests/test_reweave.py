@@ -101,6 +101,14 @@ def test_mark_applied_discards_a_pending_plan(wiki: Path):
     assert rw.read_state(wiki)["history"][-1]["how"] == "mark-applied"
 
 
+def test_mark_applied_can_keep_a_pending_plan(wiki: Path):
+    (wiki / rw.PLAN_REL).parent.mkdir(parents=True, exist_ok=True)
+    (wiki / rw.PLAN_REL).write_text("{}")
+    paths = rw.mark_applied(wiki, "r0", how="ingest-start", keep_plan=True)
+    assert paths == [rw.APPLIED_REL, rw.LENS_APPLIED_REL]
+    assert (wiki / rw.PLAN_REL).read_text() == "{}" and rw.has_baseline(wiki)
+
+
 # ---------------------------------------------------------------- the planner interface
 
 
