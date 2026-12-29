@@ -255,6 +255,28 @@ def test_c12_errored_entries_have_a_kind(tmp_path: Path) -> None:
     assert e["kind"] == "preflight" and e["kind"] in rs.ERRORED_KINDS and e["reason"]
 
 
+# 13 -----------------------------------------------------------------------------------
+def test_c13_result_json_says_when_a_reweave_is_suggested(tmp_path: Path) -> None:
+    w = _wiki(tmp_path)
+    (w / "orchard.md").write_text("---\ntitle: Orchard\n---\n# Orchard\n")
+
+    def ingest() -> tuple:
+        code = ww("ingest", "--wiki", str(w), env=_env()).returncode
+        d = json.loads((w / ".wiki/last-run.json").read_text())
+        flags = (d["lens_tracking_started"], d["reweave_suggested"], d["reweave_reasons"])
+        return code, d["verdict"], *flags
+
+    assert ingest() == (3, "empty", True, False, [])  # the first: it records the baseline
+    assert ingest() == (3, "empty", False, False, [])
+    lens = (w / "lens.md").read_text()
+    (w / "lens.md").write_text(lens + "\nOne more line.\n")
+    why = ["lens.md changed since the wiki was last brought in line"]
+    assert ingest() == (3, "empty", False, True, why)
+    assert ingest() == (3, "empty", False, True, why)
+    (w / "lens.md").unlink()
+    assert ingest() == (1, "errored", False, False, [])  # refused: nothing is compared
+
+
 # 10 -----------------------------------------------------------------------------------
 def test_c10_exit_codes(tmp_path: Path) -> None:
     assert ww("ingest", "--wiki", str(tmp_path / "missing"), env=_env()).returncode == 1

@@ -85,6 +85,23 @@ contract fixes what callers touch so the engine can change freely underneath.
     `in_progress`) is rewritten after every source — counts, `failed[]`, `sources[]` — not
     only when a batch ends. This record reaches Resolve's completion payload verbatim, and
     the engine's logs do not leave the container.
+13. **`result.json` says when a `reweave` is suggested, and that never changes how the run is
+    judged.** Every ingest result, `.wiki/last-run.json` included, carries three fields:
+    - `reweave_suggested` (true or false): `lens.md`, or a file in `lens/corrections/`, is not
+      what it was when the wiki was last brought in line (the baseline in `.wiki/reweave/`,
+      corpus-package clause 10). It is compared by sha256, with no model call, and is true on
+      every ingest until a `reweave` plan is fully applied, `reweave --mark-applied` is run,
+      or the change is taken back.
+    - `reweave_reasons` (a list of strings, empty when that is false): `lens.md changed since
+      the wiki was last brought in line`, `new correction: <file>`, `changed correction:
+      <file>`. A removed correction is no reason: removing one undoes nothing.
+    - `lens_tracking_started` (true or false): the wiki had no baseline and this run recorded
+      one, the lens and corrections as they are now. `reweave_suggested` is then false.
+
+    `verdict`, `counts`, `errored[]`, `failed[]` and the exit code are the same with or without
+    them. A refused run records no baseline; one refused at `preflight` or `recovery` compares
+    nothing either, so it says false. In Resolve, read them from `.wiki/last-run.json` in the
+    returned corpus: the weaver resolver does not pass them on in its completion payload.
 
 ## What v1 deliberately does NOT freeze
 
@@ -102,7 +119,8 @@ contract fixes what callers touch so the engine can change freely underneath.
   quote go on). Exit codes: 0 the plan is applied and recorded (the baseline advanced), a plan
   written by `--dry-run`, or the baseline marked; 1 infrastructure, preflight, a wiki that is
   not whole, an engine stop or an interruption (the item in flight is reverted first); 2 usage,
-  no baseline, or a plan that cannot be applied; 3 nothing to do; 4 blocked: new lint errors
+  no baseline (an `ingest` records one, or `--mark-applied` by hand), or a plan that cannot be
+  applied; 3 nothing to do; 4 blocked: new lint errors
   since the plan was made hold the baseline until they are fixed (a re-run compares against
   the same findings); 5 items attempted, none applied; 6 partial: some items applied, others
   failed or left pending, the baseline holds; 75 locked. One
@@ -141,6 +159,9 @@ contract fixes what callers touch so the engine can change freely underneath.
 - `ingest` exits 75 while another ingest holds the same wiki.
 - A held source's `failed[]` entry carries `errors[]` (at most 50) and `reason` summarizes
   it; the in-progress `result.json` counts move after each source, not each batch.
+- The first `ingest` of a wiki with no baseline says `lens_tracking_started` true; once
+  `lens.md` changes, each `ingest` says `reweave_suggested` true and why, with the same exit
+  code and `verdict` as before; a refused `ingest` carries all three fields, false or empty.
 
 ## Reserved / open questions (NOT frozen)
 
