@@ -373,6 +373,65 @@ def _lists_pending(corpus: Path) -> int | None:
         return None
 
 
+def _lens_changes(corpus: Path) -> list[str]:
+    """`reweave.changed_since_baseline`, for result.json, and on stderr for whoever runs the
+    ingest: no model, nothing written. [] (and why, on stderr) when the lens or its baseline
+    cannot be read."""
+    from .reweave import changed_since_baseline
+
+    try:
+        reasons = changed_since_baseline(corpus)
+    except (OSError, ValueError, TypeError) as e:
+        print(f"wiki-weaver: the lens was not compared with its baseline: {e}", file=sys.stderr)
+        return []
+    if reasons:
+        print(
+            f"wiki-weaver: a reweave is suggested ({'; '.join(reasons)}): "
+            "`wiki-weaver reweave --dry-run` plans it",
+            file=sys.stderr,
+        )
+    return reasons
+
+
+def _start_lens_tracking(corpus: Path, run_id: str) -> bool:
+    """Give a wiki that has no reweave baseline one: the lens and standing corrections as they
+    are now, in a commit of its own, a pending plan left as it is. True when this run recorded
+    it; a baseline that exists is never changed.
+
+    It cannot cost an ingest. What is not written or not committed is put back as it was, with
+    why on stderr, and the next ingest tries again: left uncommitted, these files would read as
+    the writer's own, outside the pages it was given, and every source would be held."""
+    from . import reweave as rw
+
+    paths = [rw.APPLIED_REL, rw.LENS_APPLIED_REL]
+    was: dict[str, bytes | None] = {}
+    try:
+        if rw.has_baseline(corpus):
+            return False
+        was = {p: (corpus / p).read_bytes() if (corpus / p).is_file() else None for p in paths}
+        rw.mark_applied(corpus, run_id, how="ingest-start", keep_plan=True)
+        _commit_paths(corpus, paths, "chore: start tracking the lens for reweave")
+        # as the scope check looks (steps.changed_paths), whatever git config says
+        left = git(corpus, "status", "--porcelain", "--untracked-files=all", "--", *paths)
+        why = "git did not commit it" if left.returncode or left.stdout.strip() else ""
+    except (OSError, ValueError, TypeError, AttributeError) as e:
+        why = f"{type(e).__name__}: {e}"
+    if not why:
+        print(
+            "wiki-weaver: now tracking lens.md and lens/corrections/ for reweave", file=sys.stderr
+        )
+        return True
+    for p, old in was.items():
+        with contextlib.suppress(OSError):
+            if old is None:
+                (corpus / p).unlink(missing_ok=True)
+            else:
+                (corpus / p).write_bytes(old)
+    git(corpus, "reset", "-q", "--", *paths)
+    print(f"wiki-weaver: the lens is not tracked for reweave yet: {why}", file=sys.stderr)
+    return False
+
+
 def cmd_ingest(a: argparse.Namespace) -> int:
     corpus = Path(a.wiki).expanduser().resolve()
     if not corpus.is_dir():
@@ -403,6 +462,12 @@ def _ingest_locked(corpus: Path, a: argparse.Namespace) -> int:
     before_pages = {p.name for p in page_files(corpus)}
     batches = 0
     lens_view: list[dict] = []
+    # the lens against reweave's baseline, as this run found it; callers do not gate on it
+    tracking: dict = {
+        "lens_tracking_started": False,
+        "reweave_suggested": False,
+        "reweave_reasons": [],
+    }
 
     def snapshot(status: str) -> dict:
         per_node = {
@@ -436,6 +501,7 @@ def _ingest_locked(corpus: Path, a: argparse.Namespace) -> int:
                 "over_budget_pages": sorted({p for r in rows for p in r.get("over_budget") or []}),
                 # history files the list step has still to read, over the whole wiki
                 "lists_pending": _lists_pending(corpus),
+                **tracking,
                 "batches": batches,
                 "max_cycles": a.max_cycles,
                 "limit": a.limit,
@@ -469,6 +535,8 @@ def _ingest_locked(corpus: Path, a: argparse.Namespace) -> int:
             print(f"wiki-weaver: {msg}", file=sys.stderr)
         scaffold(corpus)
         commit_pending(corpus, "chore: snapshot before ingest")
+        reasons = _lens_changes(corpus)
+        tracking.update(reweave_suggested=bool(reasons), reweave_reasons=reasons)
         lens_file = contained_file(corpus, "lens.md")
         lens_view[:] = describe(parse_page_types(lens_file.read_text())) if lens_file else []
         print("wiki-weaver: lens page types as parsed:", file=sys.stderr)
@@ -488,9 +556,13 @@ def _ingest_locked(corpus: Path, a: argparse.Namespace) -> int:
                 return rs.EXIT_FOR_VERDICT[snapshot("final")["verdict"]]
         elif not eligible(corpus):
             # decided once, before any batching
+            if page_files(corpus):  # with no page yet, nothing was built under this lens
+                tracking["lens_tracking_started"] = _start_lens_tracking(corpus, run_id)
             print("wiki-weaver: nothing to do (no new sources in _inbox/)")
             snapshot("final")
             return rs.EXIT_EMPTY
+        # past every refusal, and committed before the engine starts
+        tracking["lens_tracking_started"] = _start_lens_tracking(corpus, run_id)
         snapshot("in_progress")
         remaining = a.limit
         while True:
@@ -934,8 +1006,10 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
                 if page_files(corpus):
                     return refuse(
                         "no baseline: reweave does not know which lens this wiki was built under. "
-                        "Run `wiki-weaver reweave --mark-applied` with that lens in place (then "
-                        "edit the lens and run again), or pass --previous-lens FILE"
+                        "With that lens in place, run `wiki-weaver ingest` (it starts tracking the "
+                        "lens, even with nothing to ingest) or `wiki-weaver reweave "
+                        "--mark-applied`; then edit the lens and run again. Or pass "
+                        "--previous-lens FILE"
                     )
                 empty_wiki = True
             else:
