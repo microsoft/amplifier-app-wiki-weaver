@@ -100,8 +100,9 @@ contract fixes what callers touch so the engine can change freely underneath.
 
     `verdict`, `counts`, `errored[]`, `failed[]` and the exit code are the same with or without
     them. A refused run records no baseline; one refused at `preflight` or `recovery` compares
-    nothing either, so it says false. In Resolve, read them from `.wiki/last-run.json` in the
-    returned corpus: the weaver resolver does not pass them on in its completion payload.
+    nothing either, so it says false. In Resolve, the weaver resolver passes all three on in its
+    `resolver:completed` payload (from amplifier-resolver-weaver's reweave change); they are also
+    in `.wiki/last-run.json` in the returned corpus.
 
 ## What v1 deliberately does NOT freeze
 
