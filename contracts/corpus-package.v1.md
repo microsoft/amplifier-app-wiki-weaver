@@ -22,7 +22,8 @@ _sources/<name>              retained raw source; appearing here = ingested
 .wiki/runs/ingest-<ts>/result.json    outcome of one run (does not travel)
 .wiki/runs/reweave-<ts>/result.json   outcome of one reweave (does not travel)
 .wiki/last-run.json  .wiki/last-reweave.json   the latest of each, which travel
-.wiki/reweave/               reweave's state: applied.json, lens.applied.md, plan.json, plan.md
+.wiki/reweave/               the baseline (applied.json, lens.applied.md), recorded by the first
+                             ingest, and a reweave plan (plan.json, plan.md)
 lens.md   lens/corrections/   feedback/log.jsonl
 index.md  log.md  source-<name>.md  <topic>.md
 ```
@@ -73,9 +74,14 @@ each part means, so any caller can swap the engine underneath without noticing.
     `.wiki/last-run.json` is the latest ingest's final `result.json`, copied out of
     `.wiki/runs/` so the run record survives the trip; `.wiki/last-reweave.json` is the same
     for `reweave`. `.wiki/reweave/` is what the wiki was last brought in line with (the
-    applied lens and corrections) and a plan under review: without it, the next `reweave`
-    stops (exit 2) until `--mark-applied`. A `reweave` job that may create pages needs
-    `_sources/`: without the sources' text its create items are refused. `ingest` and
+    baseline: the applied lens and corrections, in `applied.json` and `lens.applied.md`) and a
+    plan under review. `ingest` records the baseline of a wiki that has none, in a commit of its
+    own before it weaves anything, and never changes one that exists. **Send `.wiki/reweave/`
+    with every job.** An ingest job without it takes the lens it carries as the baseline, so a
+    lens edited between two jobs is never flagged, and the baseline it returns replaces the one
+    you had; `lens_tracking_started` true on job after job (cli-surface clause 13) is that
+    symptom. Without a baseline `reweave` stops (exit 2). A `reweave` job that may create pages
+    needs `_sources/`: without the sources' text its create items are refused. `ingest` and
     `reweave` remove the lock file on every exit; `reweave` also reverts the item in flight
     before it exits, when an error or SIGTERM stops it, so the package it returns carries no
     half-written item (only a kill that cannot be caught, SIGKILL, can leave one; such a run
@@ -123,6 +129,8 @@ each part means, so any caller can swap the engine underneath without noticing.
 - Tar with the clause-10 exclusions, untar elsewhere: `init` exits 0, `.git` exists
   again, and ingesting the unchanged inbox adds no ledger lines.
 - `.wiki/last-reweave.json` is git-ignored and `.wiki/reweave/` is not (both travel).
+- An ingest of a wiki with no `.wiki/reweave/` leaves `applied.json` and `lens.applied.md`
+  there, committed; after the round trip, the next ingest leaves both byte-identical.
 - A light-format correction parses into its labelled parts; a file with no labels is taken
   whole.
 

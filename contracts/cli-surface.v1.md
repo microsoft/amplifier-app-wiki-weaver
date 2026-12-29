@@ -85,6 +85,24 @@ contract fixes what callers touch so the engine can change freely underneath.
     `in_progress`) is rewritten after every source — counts, `failed[]`, `sources[]` — not
     only when a batch ends. This record reaches Resolve's completion payload verbatim, and
     the engine's logs do not leave the container.
+13. **`result.json` says when a `reweave` is suggested, and that never changes how the run is
+    judged.** Every ingest result, `.wiki/last-run.json` included, carries three fields:
+    - `reweave_suggested` (true or false): `lens.md`, or a file in `lens/corrections/`, is not
+      what it was when the wiki was last brought in line (the baseline in `.wiki/reweave/`,
+      corpus-package clause 10). It is compared by sha256, with no model call, and is true on
+      every ingest until a `reweave` plan is fully applied, `reweave --mark-applied` is run,
+      or the change is taken back.
+    - `reweave_reasons` (a list of strings, empty when that is false): `lens.md changed since
+      the wiki was last brought in line`, `new correction: <file>`, `changed correction:
+      <file>`. A removed correction is no reason: removing one undoes nothing.
+    - `lens_tracking_started` (true or false): the wiki had no baseline and this run recorded
+      one, the lens and corrections as they are now. `reweave_suggested` is then false.
+
+    `verdict`, `counts`, `errored[]`, `failed[]` and the exit code are the same with or without
+    them. A refused run records no baseline; one refused at `preflight` or `recovery` compares
+    nothing either, so it says false. In Resolve, the weaver resolver passes all three on in its
+    `resolver:completed` payload (from amplifier-resolver-weaver's reweave change); they are also
+    in `.wiki/last-run.json` in the returned corpus.
 
 ## What v1 deliberately does NOT freeze
 
@@ -99,25 +117,32 @@ contract fixes what callers touch so the engine can change freely underneath.
   another lens or other corrections, or a run with no plan to apply stops with exit 2 and
   changes nothing; nothing is ever planned in a plan's place without `--replan`. A create item
   in a job without `_sources/` is refused (its quotes could not be checked; edits that add no
-  quote go on). Exit codes: 0 the plan is applied and recorded (the baseline advanced), a plan
+  quote go on). One run finishes the plan, however long it is: it works in passes of at most 25
+  items, on the one plan and under the one lock, and starts the next by itself. Unless it is
+  stopped, it leaves items pending only when a pass applies nothing or after `MAX_PASSES` (4) passes, a cost guard of 100 items that maintainers can raise. A long
+  plan takes proportionally longer: about $1.30 and 5 minutes per new page, as an order of
+  magnitude. Exit codes: 0 the plan is applied and recorded (the baseline advanced), a plan
   written by `--dry-run`, or the baseline marked; 1 infrastructure, preflight, a wiki that is
   not whole, an engine stop or an interruption (the item in flight is reverted first); 2 usage,
-  no baseline, or a plan that cannot be applied; 3 nothing to do; 4 blocked: new lint errors
+  no baseline (an `ingest` records one, or `--mark-applied` by hand), or a plan that cannot be
+  applied; 3 nothing to do; 4 blocked: new lint errors
   since the plan was made hold the baseline until they are fixed (a re-run compares against
   the same findings); 5 items attempted, none applied; 6 partial: some items applied, others
   failed or left pending, the baseline holds; 75 locked. One
   `.wiki/runs/reweave-<ts>/result.json` per invocation in clause 12's shape plus
   `kind: "reweave"`, `outcome` (`applied`, `partial`, `failed`, `blocked`, `errored`,
   `nothing to do`, `planned`, `marked`), `reason` (one sentence; for `errored`,
-  `errored[0].reason`), `warnings[]`, `exit_code`, `trigger`, `plan_id`, `items`,
+  `errored[0].reason`), `warnings[]`, `exit_code`, `trigger`, `plan_id`, `items`, `passes`,
   `pages_created`, `pages_edited`, `history_notes`, `baseline_advanced` and `lint` (a lint
   hold is the run's one `blocked[]` entry, kind `lint`, its `reason` naming the first new
   error; an `engine` entry in `errored[]` names the step that stopped and why), copied to
   `.wiki/last-reweave.json`, which holds the run's record at `status: in_progress` (`verdict`
-  null) from the moment its engine starts until the run ends. A caller gates on that file,
+  null) from the moment its engine starts until the run ends, its counts brought up to date by
+  each new pass. The record is the whole run's, over all its passes. A caller gates on that file,
   not on the exit code: the wiki is in line with its lens only when `status` is `final`,
   `outcome` is `applied` (`baseline_advanced` true) and `failed[]` is empty. `ingest-*`
-  results and `last-run.json` are unchanged by it.
+  results and `last-run.json` are unchanged by it. In Resolve the weaver resolver runs
+  `reweave --wiki <dir> --yes --replan`: one job that plans and applies, with no review.
 - Other verbs (`lint`, `migrate`, `schedule`, `supervise`) and unlisted flags —
   promoted when a caller outside this repository uses one.
 - Human-readable stdout and stderr — never promoted; parse `--json` and files.
@@ -141,6 +166,9 @@ contract fixes what callers touch so the engine can change freely underneath.
 - `ingest` exits 75 while another ingest holds the same wiki.
 - A held source's `failed[]` entry carries `errors[]` (at most 50) and `reason` summarizes
   it; the in-progress `result.json` counts move after each source, not each batch.
+- The first `ingest` of a wiki with no baseline says `lens_tracking_started` true; once
+  `lens.md` changes, each `ingest` says `reweave_suggested` true and why, with the same exit
+  code and `verdict` as before; a refused `ingest` carries all three fields, false or empty.
 
 ## Reserved / open questions (NOT frozen)
 

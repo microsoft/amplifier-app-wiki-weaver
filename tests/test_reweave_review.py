@@ -513,7 +513,7 @@ def test_i4_exit_codes_say_applied_partial_failed_or_nothing(w: Path):
 
 
 def test_i4_items_left_pending_make_a_partial_run():
-    """More than 25 items: the rest stay pending, which was `converged` and exit 0."""
+    """A run that leaves items pending (then, all past the 25th) was `converged` and exit 0."""
     rows = [{"source": "c1", "status": "converged"}]
     left = {"baseline_advanced": False, "complete": False}
     assert cli.reweave_verdict(rows, [], left, "apply", False) == "partial"

@@ -21,49 +21,93 @@ job) and a future maintainer reading the engine code.
   re-ingest. Reweave reads what the wiki already holds and writes only the
   pages the change touches.
 
+`wiki-weaver ingest` tells you when either has happened: its result says
+`reweave_suggested`.
+
 ---
 
 ## How to run it
 
-### 1. Establish a baseline
+Ingest starts tracking the lens, you edit the lens, ingest says a reweave is
+suggested, and you plan it, read the plan and apply it. That is the flow at the
+command line. In Resolve, steps 4 and 5 are one job with no review: see
+[In Resolve](#in-resolve).
 
-A wiki that has pages but no reweave state needs a baseline first:
+### 1. Ingest starts tracking
 
-```
-wiki-weaver reweave --wiki ./corpus --mark-applied
-```
+There is nothing to set up. The first `wiki-weaver ingest` of a wiki records the
+`lens.md` and `lens/corrections/` it finds as the **baseline**: what the wiki is
+in line with. It writes them to `.wiki/reweave/` (`applied.json` and
+`lens.applied.md`), commits that as `chore: start tracking the lens for reweave`,
+and says `lens_tracking_started: true` in its result. No model call.
 
-This records the current `lens.md` and `lens/corrections/` as applied, writes
-`.wiki/reweave/applied.json` and `lens.applied.md`, and exits 0. No model call,
-no page change. `--mark-applied` takes no other reweave flag.
-
-An empty wiki (no pages) records its lens automatically and exits 3.
+- **A new wiki** gets its baseline just before its first source is woven. Until
+  then, edit the lens as you like.
+- **An existing wiki** gets it at its next ingest, even one with nothing to
+  ingest. **Let that ingest run before you change anything.** A lens edit or a
+  correction it finds already there is taken as applied: it is never flagged, and
+  `reweave` says there is nothing to do. To plan one anyway, name the old lens
+  with `--previous-lens` (below), or edit the correction file so that it counts as
+  changed.
+- **Ingest never changes a baseline that exists.** Only a fully applied plan or
+  `--mark-applied` does.
+- **A refused ingest records nothing** (no lens, no API key, a failed recovery,
+  an unknown `--source`). One that gets past that and then holds its sources,
+  fails or is stopped keeps the baseline it recorded.
 
 ### 2. Make your change
 
-Edit `lens.md`, or add a file to `lens/corrections/`. Then plan:
+Edit `lens.md`, or add or change a file in `lens/corrections/`.
+
+### 3. Ingest says a reweave is suggested
+
+Every ingest from then on says so, in its `result.json`, in
+`.wiki/last-run.json` and on stderr:
+
+```json
+"lens_tracking_started": false,
+"reweave_suggested": true,
+"reweave_reasons": [
+  "lens.md changed since the wiki was last brought in line",
+  "new correction: 2026-12-28 silence.md"
+]
+```
+
+The third kind of reason is `changed correction: <file>`. Removing a correction
+is not a reason, because it undoes nothing. The comparison is by sha256: no model
+call, no cost, and no effect on the run's verdict or exit code.
+
+This is advice. You can run `reweave` without waiting for an ingest: it finds the
+same changes itself.
+
+### 4. Plan it
 
 ```
 wiki-weaver reweave --wiki ./corpus --dry-run
 ```
 
-This compares the lens and corrections to the last-applied state, calls the
-model once per planner that has triggers, and writes the plan to
-`.wiki/reweave/plan.json` and `.wiki/reweave/plan.md`. It commits these two
-files and exits 0. No page is changed.
+This compares the lens and corrections to the baseline, calls the model once per
+planner that has triggers, and writes the plan to `.wiki/reweave/plan.json` and
+`.wiki/reweave/plan.md`. It commits these two files and exits 0. No page is
+changed.
 
 Read `plan.md`. It lists every item (create or edit), its trigger, what it will
 do, and why. You can set an item's status to `skipped` in `plan.json` to
-exclude it; a skipped item is never applied.
+exclude it; a skipped item is never applied. An ingest in between leaves the plan
+as it is.
 
-### 3. Apply the reviewed plan
+### 5. Apply the reviewed plan
 
 ```
 wiki-weaver reweave --wiki ./corpus
 ```
 
 This applies the plan the earlier `--dry-run` wrote. It refuses to run without
-a reviewed plan (exit 2).
+a reviewed plan (exit 2). When every item is applied or skipped and lint finds
+no new error, the baseline moves to the new lens and corrections, and ingest
+stops suggesting a reweave.
+
+One run finishes the plan, however long it is: see [Long plans](#long-plans).
 
 ### One-step (plan and apply, unreviewed)
 
@@ -71,7 +115,8 @@ a reviewed plan (exit 2).
 wiki-weaver reweave --wiki ./corpus --yes
 ```
 
-Plans and applies in one run. Skips the review step.
+Plans and applies in one run. Skips the review step. If a plan is already
+pending, `--yes` applies that one as it stands; add `--replan` to plan afresh.
 
 ### Discard a plan and replan
 
@@ -82,12 +127,78 @@ wiki-weaver reweave --wiki ./corpus --dry-run --replan
 `--replan` discards the pending plan and plans again. It requires either
 `--dry-run` (plan for review) or `--yes` (plan and apply).
 
+### In Resolve
+
+In Resolve a reweave is **one job that plans and applies**. The weaver resolver
+runs:
+
+```
+wiki-weaver reweave --wiki <corpus> --yes --replan
+```
+
+- **There is no review step.** The plan the run applied comes back with the wiki,
+  as `.wiki/reweave/plan.md` and as an output file, `reweave_plan.md`.
+- **`--replan` makes every job plan from scratch.** A plan already in the corpus,
+  such as one from a `--dry-run`, is discarded, along with any `skipped` in it.
+- **One job applies the whole plan,** however long: see [Long plans](#long-plans).
+  Run no ingest on the same wiki until it ends.
+- **If a job ends `partial`, run another.** It plans what is left. If it ends
+  `blocked`, fix the lint errors first: the discarded plan held the list of new
+  ones, so the next job takes them as old.
+- **Keep the wiki from before the job,** to go back to if you do not like the
+  result.
+
+Reviewing first (`--dry-run`, then apply) remains an option at the command line.
+
+### Long plans
+
+A run works through its plan in **passes** of at most 25 items, because the engine
+bounds the steps of one pipeline run. While items are left it starts the next pass
+by itself, on the same plan and under the same lock, and never plans again. It ends
+when:
+
+- **every item has been tried.** This is the normal end;
+- **a pass applied nothing.** When all the items a pass tried failed, the next ones
+  most likely would too (no source text, a model that is down), and each costs up to
+  two model calls;
+- **it has made 4 passes** (100 items, roughly $130). This is a cost guard, so a run that
+  goes wrong cannot spend without limit. To allow more for a deliberately large lens change,
+  raise `MAX_PASSES` in `wiki_weaver/reweave.py` and redeploy; each pass is up to 25 items,
+  about $1.30 and 5 minutes per new page.
+
+The last two can leave items `pending`. `warnings[]` then says how many and why, and
+the baseline holds. After the ceiling, run again, or raise `MAX_PASSES` first. After a pass that applied nothing, fix
+the cause first: the next run starts with the same items.
+
+An item is tried once a run: one that fails waits for the next run, whichever pass it
+was in. An engine stop or an interruption ends the run in any pass, as
+[below](#apply-journal-and-recovery).
+
+**A long plan takes proportionally longer:** about $1.30 and 5 minutes per new page,
+as an order of magnitude. Thirty new pages are about two and a half hours and $40.
+Until it ends the wiki is locked, so an ingest of it exits 75.
+
+### Set the baseline by hand
+
+```
+wiki-weaver reweave --wiki ./corpus --mark-applied
+```
+
+A manual override; the flow above does not need it. It records the current
+`lens.md` and `lens/corrections/` as applied, whether or not the pages are in line
+with them. Use it after making the change on the pages by hand, or to dismiss a
+suggestion you will not act on. It discards a pending plan, makes no model call,
+changes no page and exits 0. `--mark-applied` takes no other reweave flag.
+
+`reweave` on an empty wiki (no pages) does the same by itself and exits 3.
+
 ### Other flags
 
 - `--sources` passes source text to the builder (without it, quotes are
   checked against the wiki's own citations).
-- `--previous-lens FILE` names the lens the wiki was built under, when
-  `--mark-applied` was not run and there is no `.wiki/reweave/` state.
+- `--previous-lens FILE` compares the lens with FILE instead of the baseline.
+  Use it for a lens edited before tracking started; FILE is the lens the wiki was
+  built under.
 
 ---
 
@@ -100,7 +211,8 @@ lens.md + lens/corrections/ vs .wiki/reweave/ (last applied)
   -> per item: gather (code) -> build | edit (MODEL) -> verify (code)
        -> commit page, index line, log entry, history note
        | once more with findings | hold
-  -> lint delta (code) -> record applied (code) -> result.json
+  -> lint delta (code) -> record applied (code)     [another pass while items are left]
+  -> result.json
 ```
 
 ### Planners
@@ -184,7 +296,7 @@ corrections are marked applied only when every item is `applied` or `skipped`.
 |---|---|
 | 0 | Plan applied and recorded (`baseline_advanced` true); or a plan written by `--dry-run`; or the baseline marked by `--mark-applied`. |
 | 1 | Infrastructure error, preflight failure, a wiki that is not whole (index.md links to pages not on disk), an engine stop, or an interruption (the item in flight is reverted first). |
-| 2 | Usage error, no baseline, or a plan that cannot be applied (corrupt JSON, stale, invalid statuses, paths outside the wiki). Nothing applied, nothing planned in its place. |
+| 2 | Usage error, no baseline (run an ingest first, or `--mark-applied`), or a plan that cannot be applied (corrupt JSON, stale, invalid statuses, paths outside the wiki). Nothing applied, nothing planned in its place. |
 | 3 | Nothing to do: the wiki is in line with its lens and corrections. |
 | 4 | Blocked: new lint errors since the plan was made hold the baseline until they are fixed. A re-run compares against the same baseline findings. |
 | 5 | Items attempted, none applied. |
@@ -206,8 +318,13 @@ not). Key fields:
 | `reason` | One sentence: why the run ended as it did. |
 | `warnings[]` | What a person should look at, though the run did what it could. |
 | `exit_code` | The exit code the CLI returned. |
+| `items` | The plan's items by status: `applied`, `failed`, `skipped`, `pending`, and how many plan check `dropped`. |
+| `passes` | How many passes the run made: 1 for a `--dry-run`, 0 when nothing had to run. |
 | `failed[]` | Items that failed, with `source` and `reason`. |
 | `baseline_advanced` | `true` only when the plan is fully applied and recorded. |
+
+There is one record per run, however many passes it made: `counts`, `sources[]`,
+`failed[]`, `model_calls` and `tokens` cover them all.
 
 **Gate on `last-reweave.json`, not on the exit code.** The wiki is in line
 with its lens only when `status` is `final`, `outcome` is `applied`,
@@ -215,8 +332,8 @@ with its lens only when `status` is `final`, `outcome` is `applied`,
 
 `last-reweave.json` holds `status: "in_progress"` (with `verdict` null and
 `outcome` `"in progress"`) from the moment the engine starts until the run
-ends. A lingering `in_progress` means a run never finished (killed outright
-before it could record an end).
+ends. Each new pass brings its counts up to date. A lingering `in_progress` means a
+run never finished (killed outright before it could record an end).
 
 ---
 
@@ -250,15 +367,17 @@ Removing a correction undoes nothing on the pages.
 
 | Path | Purpose |
 |---|---|
-| `.wiki/reweave/applied.json` | Lens sha the wiki is in line with; each applied correction's sha; one row per completed plan. |
-| `.wiki/reweave/lens.applied.md` | The lens text the wiki was last brought in line with. |
+| `.wiki/reweave/applied.json` | Baseline: the lens sha the wiki is in line with and each applied correction's sha, with one history row per baseline recorded (`ingest-start`, `mark-applied`) or plan completed (`plan`). |
+| `.wiki/reweave/lens.applied.md` | Baseline: the lens text the wiki was last brought in line with. |
 | `.wiki/reweave/plan.json` | The pending plan (version 2: carries its lint baseline). |
 | `.wiki/reweave/plan.md` | Human-readable rendering of the plan. |
 | `.wiki/last-reweave.json` | The latest run's `result.json` (travels with the corpus). |
 | `log.md` | Each applied item appends a dated entry. |
 
-`.wiki/reweave/` travels with the corpus. Without it, the next reweave stops
-(exit 2) until `--mark-applied`.
+`.wiki/reweave/` travels with the corpus. **Send it with every job.** An ingest job
+that arrives without it starts tracking again from the lens it carries, so a lens
+edited between two jobs is never flagged. If job after job says
+`lens_tracking_started: true`, this is why. A reweave without it stops (exit 2).
 
 ---
 
@@ -275,6 +394,9 @@ Removing a correction undoes nothing on the pages.
 4. **Builder variance.** Two builds from the same inputs can differ in which
    older facts the builder includes, particularly on pages whose material spans
    many months.
+5. **A new wiki can be flagged with nothing to do.** If its first ingest held
+   every source, no page was built, but the baseline was recorded. Edit the lens
+   after that and ingest suggests a reweave. `--mark-applied` clears it.
 
 ---
 
@@ -285,8 +407,10 @@ Removing a correction undoes nothing on the pages.
 | Core logic, planners, plan items | `wiki_weaver/reweave.py` |
 | Pipeline steps (journal, commit, route) | `wiki_weaver/reweave_steps.py` |
 | CLI verb and result assembly | `wiki_weaver/cli.py` `cmd_reweave`, `_reweave_locked` |
+| Passes: the loop, when it ends, the limits | `wiki_weaver/cli.py` `_reweave_locked`, `_left_for_another_pass`; `wiki_weaver/reweave.py` `MAX_ITEMS_PER_RUN`, `MAX_PASSES`, `items_left` |
+| Ingest's baseline and suggestion | `wiki_weaver/cli.py` `_start_lens_tracking`, `_lens_changes`; `wiki_weaver/reweave.py` `mark_applied`, `changed_since_baseline` |
 | Exit codes | `wiki_weaver/result.py` |
 | Planner instructions | `wiki_weaver/data/reweave/*.md` |
 | Pipeline graph | `pipeline/reweave.dot` |
-| Contracts | `contracts/cli-surface.v1.md` (reweave clause), `contracts/corpus-package.v1.md` (clause 10, 11) |
+| Contracts | `contracts/cli-surface.v1.md` (clause 13, reweave clause), `contracts/corpus-package.v1.md` (clause 10, 11) |
 | Design doc | `design/plans/2026-12-04-reweave-design.md` (read "Changes 2026-12-07" at top) |

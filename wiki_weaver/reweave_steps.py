@@ -63,6 +63,7 @@ from .reweave import (
     gather_material,
     index_entry,
     insert_index_line,
+    items_left,
     jread,
     jwrite,
     load_plan,
@@ -144,7 +145,9 @@ def step_begin(run_dir: str, dry_run: str, sources: str, previous_lens: str, yes
     run with a plan pending: plan.md is refreshed), `plan` (no plan pending: a dry run, or a
     run told with --yes to plan and apply in one go), or `nothing`. A plan.json that does not
     load or is stale, or a run that would apply a plan nobody reviewed, stops the run (the
-    CLI refuses these before the engine starts; this holds when the graph runs without it)."""
+    CLI refuses these before the engine starts; this holds when the graph runs without it).
+    It opens every pass of a run (cli._reweave_locked): one after the first finds the plan
+    pending, so it applies, and `tried_before` counts the items earlier passes tried."""
     run = Path(run_dir)
     prev = None
     if previous_lens and previous_lens != "-":
@@ -154,6 +157,7 @@ def step_begin(run_dir: str, dry_run: str, sources: str, previous_lens: str, yes
         "sources": sources == "1",
         "previous_lens": prev,
         "yes": yes == "1",
+        "tried_before": len((jread(run / "items.json", {}) or {}).get("attempted") or []),
     }
     jwrite(run / "options.json", opts)
     opts["mode"] = _begin(run, opts)
@@ -333,24 +337,20 @@ def step_plan_check(run_dir: str) -> str:
     return "apply" if any(i["status"] in RUNNABLE for i in items) else "record"
 
 
-def step_item_next(run_dir: str) -> str:
-    """Open the next runnable item (creates first; at most MAX_ITEMS_PER_RUN a run): journal
-    its paths, copy its pages to .wiki/work/before/, gather its material and write
-    .wiki/work/item.md. `create` or `edit` for the model, `direct` when no model call is
-    needed (a history note only, or nothing left to change), `done` when none is left. A
-    create in a job without source text is refused (failed) on the spot: its quotes could
-    not be checked."""
+def step_item_next(run_dir: str, cap: str = "") -> str:
+    """Open the next item this run has not tried (creates first): journal its paths, copy its
+    pages to .wiki/work/before/, gather its material and write .wiki/work/item.md. `create`
+    or `edit` for the model, `direct` when no model call is needed (a history note only, or
+    nothing left to change), `done` when none is left or this pass has tried ``cap`` of them
+    (MAX_ITEMS_PER_RUN when the graph runs without the CLI). A create in a job without
+    source text is refused (failed) on the spot: its quotes could not be checked."""
     run = Path(run_dir)
     plan = _plan()
     log = jread(run / "items.json", {"attempted": []})
+    stop_at = _opts(run_dir).get("tried_before", 0) + int(cap or MAX_ITEMS_PER_RUN)
     while True:
-        if len(log["attempted"]) >= MAX_ITEMS_PER_RUN:
-            return "done"
-        todo = [
-            i for i in plan["items"] if i["status"] in RUNNABLE and i["id"] not in log["attempted"]
-        ]
-        todo.sort(key=lambda i: i["kind"] != "create")
-        if not todo:
+        todo = items_left(plan, log["attempted"])
+        if not todo or len(log["attempted"]) >= stop_at:
             return "done"
         item = todo[0]
         log["attempted"].append(item["id"])
@@ -705,7 +705,7 @@ def model_failure(run_dir: Path, node: str) -> tuple[str, str]:
 
 
 def step_record(run_dir: str) -> str:
-    """After the items: lint against the plan's baseline (plan.json `lint_baseline`, taken
+    """After a pass's items: lint against the plan's baseline (plan.json `lint_baseline`, taken
     when the plan was made, never this run's start, so a re-run cannot launder what an
     earlier run of the plan left). With no new lint error and every item applied or skipped,
     the plan's lens and corrections are recorded as applied and plan.json goes; otherwise
@@ -752,7 +752,7 @@ def step_record(run_dir: str) -> str:
             f"{len(new)} new lint error(s) since the plan was made ({_short(new[0], 200)}): the "
             "baseline holds until they are fixed; a re-run compares against the same findings."
             if new
-            else "Items are left; run again to retry the failed and pending ones."
+            else "Items are left: once this run has ended, run again for the failed and pending ones."
         )
         st.journal_open("reweave-record", None, None, [PLAN_MD_REL])
         atomic_write_text(W / PLAN_MD_REL, render_plan_md(plan, why), 0o644)

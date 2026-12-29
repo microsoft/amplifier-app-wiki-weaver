@@ -338,6 +338,25 @@ def test_c10_reweave_state_and_record_travel(tmp_path: Path) -> None:
         assert (there / rel).is_file(), rel
 
 
+def test_c10_an_ingest_records_the_baseline_and_it_travels(
+    one: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = (".wiki/reweave/applied.json", ".wiki/reweave/lens.applied.md")
+    assert not (one / ".wiki/reweave").exists()
+    assert _ingest(one, monkeypatch) == 0
+    tracked = subprocess.run(
+        ["git", "ls-files", ".wiki/reweave"], cwd=one, capture_output=True, text=True, check=True
+    ).stdout.split()
+    assert tracked == list(files)
+    there = tmp_path / "elsewhere" / "c"
+    there.parent.mkdir()
+    _pack(one, there)
+    shutil.copy2(FIX / QUIET, there / "_inbox" / QUIET)
+    _ingest(there, monkeypatch)
+    for rel in files:
+        assert (there / rel).read_bytes() == (one / rel).read_bytes(), rel
+
+
 # 11 -------------------------------------------------------------------------------------
 def test_c11_a_light_correction_parses_and_a_free_form_one_is_taken_whole() -> None:
     from wiki_weaver.reweave import parse_correction
