@@ -68,6 +68,48 @@ python -m wiki_weaver ingest --wiki runs/my-wiki
 
 See [DEMO.md](DEMO.md) for a full demo walkthrough and [docs/](docs/) for design docs.
 
+## Releasing changes on v4
+
+**Every merge to `v4` ships to production.** Hosted Resolve builds its V4 workers
+from the tip of this branch. Staging rebuilds about every 20 minutes; production
+promotes staging's latest daily at 06:00 UTC. A revert is also a new commit, so
+it produces a new build — it does not restore the previous one.
+
+**Team Pulse accepts only one pinned build.** The environment variable
+`TEAM_PULSE_CONVERSATION_V4_CLI_BUILD` must exactly match the build string a job
+reports. A result from any other build is rejected, the job is marked blocked, and
+Team Pulse's V4 queue stops updating until the pin is bumped and the blocked job
+cleared.
+
+Coordinate every merge with the Team Pulse pin bump:
+
+1. Merge to `v4`.
+2. Wait for staging to refresh (~20 minutes). Run a V4 job on staging and read the
+   `wiki_weaver_version` field from `result.json` or `.wiki/last-run.json` — it
+   holds the build string (e.g. `wiki-weaver 2026.11.11-0d8f01e`). See
+   `contracts/cli-surface.v1.md` clause 12.
+3. The Team Pulse operator sets `TEAM_PULSE_CONVERSATION_V4_CLI_BUILD` to that
+   exact string and clears any blocked job.
+4. After the next 06:00 UTC production refresh, verify that the next V4 job lands.
+
+**Batch changes** when possible — each merge requires a pin bump. Avoid merging
+to `v4` without coordinating the pin update, or Team Pulse's wiki stops updating.
+
+### Build string format
+
+`--version` prints `wiki-weaver YYYY.MM.DD-<sha>`, where the date is the commit
+date and `<sha>` is the short commit hash (7 hex characters). Callers record it
+to tie an output to the build that produced it (`contracts/cli-surface.v1.md`
+clause 4).
+
+### Where to read the build a job ran on
+
+| Location | Field | Notes |
+|---|---|---|
+| `result.json` (per-run, under `.wiki/runs/`) | `wiki_weaver_version` | The `--version` string. |
+| `.wiki/last-run.json` (travels with the corpus) | `wiki_weaver_version` | Copy of the latest `result.json`. |
+| Resolver completion payload (in Resolve) | See resolver docs | The result is passed verbatim; the resolver may add its own fields. |
+
 ## Pull Requests
 
 1. Fork the repo and create a branch from `main`.
