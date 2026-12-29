@@ -107,6 +107,8 @@ a reviewed plan (exit 2). When every item is applied or skipped and lint finds
 no new error, the baseline moves to the new lens and corrections, and ingest
 stops suggesting a reweave.
 
+One run finishes the plan, however long it is: see [Long plans](#long-plans).
+
 ### One-step (plan and apply, unreviewed)
 
 ```
@@ -138,6 +140,8 @@ wiki-weaver reweave --wiki <corpus> --yes --replan
   as `.wiki/reweave/plan.md` and as an output file, `reweave_plan.md`.
 - **`--replan` makes every job plan from scratch.** A plan already in the corpus,
   such as one from a `--dry-run`, is discarded, along with any `skipped` in it.
+- **One job applies the whole plan,** however long: see [Long plans](#long-plans).
+  Run no ingest on the same wiki until it ends.
 - **If a job ends `partial`, run another.** It plans what is left. If it ends
   `blocked`, fix the lint errors first: the discarded plan held the list of new
   ones, so the next job takes them as old.
@@ -145,6 +149,28 @@ wiki-weaver reweave --wiki <corpus> --yes --replan
   result.
 
 Reviewing first (`--dry-run`, then apply) remains an option at the command line.
+
+### Long plans
+
+A run works through its plan in **passes** of at most 25 items, because the engine
+bounds the steps of one pipeline run. While items are left it starts the next pass
+by itself, on the same plan and under the same lock, and never plans again. It ends
+when:
+
+- **every item has been tried.** This is the normal end;
+- **a pass applied nothing.** When all the items a pass tried failed, the next ones
+  most likely would too (no source text, a model that is down), and each costs up to
+  two model calls;
+- **it has made 20 passes** (500 items). This is a safety ceiling, not a budget.
+
+The last two can leave items `pending`. `warnings[]` then says how many and why, the
+baseline holds, and another run goes on with them. An item is tried once a run: one
+that fails waits for the next run, whichever pass it was in. An engine stop or an
+interruption ends the run in any pass, as [below](#apply-journal-and-recovery).
+
+**A long plan takes proportionally longer:** about $1.30 and 5 minutes per new page,
+as an order of magnitude. Thirty new pages are about two and a half hours and $40.
+Until it ends the wiki is locked, so an ingest of it exits 75.
 
 ### Set the baseline by hand
 
@@ -179,7 +205,8 @@ lens.md + lens/corrections/ vs .wiki/reweave/ (last applied)
   -> per item: gather (code) -> build | edit (MODEL) -> verify (code)
        -> commit page, index line, log entry, history note
        | once more with findings | hold
-  -> lint delta (code) -> record applied (code) -> result.json
+  -> lint delta (code) -> record applied (code)     [another pass while items are left]
+  -> result.json
 ```
 
 ### Planners
@@ -285,8 +312,13 @@ not). Key fields:
 | `reason` | One sentence: why the run ended as it did. |
 | `warnings[]` | What a person should look at, though the run did what it could. |
 | `exit_code` | The exit code the CLI returned. |
+| `items` | The plan's items by status: `applied`, `failed`, `skipped`, `pending`, and how many plan check `dropped`. |
+| `passes` | How many passes the run made: 1 for a `--dry-run`, 0 when nothing had to run. |
 | `failed[]` | Items that failed, with `source` and `reason`. |
 | `baseline_advanced` | `true` only when the plan is fully applied and recorded. |
+
+There is one record per run, however many passes it made: `counts`, `sources[]`,
+`failed[]`, `model_calls` and `tokens` cover them all.
 
 **Gate on `last-reweave.json`, not on the exit code.** The wiki is in line
 with its lens only when `status` is `final`, `outcome` is `applied`,
@@ -294,8 +326,8 @@ with its lens only when `status` is `final`, `outcome` is `applied`,
 
 `last-reweave.json` holds `status: "in_progress"` (with `verdict` null and
 `outcome` `"in progress"`) from the moment the engine starts until the run
-ends. A lingering `in_progress` means a run never finished (killed outright
-before it could record an end).
+ends. Each new pass brings its counts up to date. A lingering `in_progress` means a
+run never finished (killed outright before it could record an end).
 
 ---
 
@@ -369,6 +401,7 @@ edited between two jobs is never flagged. If job after job says
 | Core logic, planners, plan items | `wiki_weaver/reweave.py` |
 | Pipeline steps (journal, commit, route) | `wiki_weaver/reweave_steps.py` |
 | CLI verb and result assembly | `wiki_weaver/cli.py` `cmd_reweave`, `_reweave_locked` |
+| Passes: the loop, when it ends, the limits | `wiki_weaver/cli.py` `_reweave_locked`, `_left_for_another_pass`; `wiki_weaver/reweave.py` `MAX_ITEMS_PER_RUN`, `MAX_PASSES`, `items_left` |
 | Ingest's baseline and suggestion | `wiki_weaver/cli.py` `_start_lens_tracking`, `_lens_changes`; `wiki_weaver/reweave.py` `mark_applied`, `changed_since_baseline` |
 | Exit codes | `wiki_weaver/result.py` |
 | Planner instructions | `wiki_weaver/data/reweave/*.md` |

@@ -117,7 +117,11 @@ contract fixes what callers touch so the engine can change freely underneath.
   another lens or other corrections, or a run with no plan to apply stops with exit 2 and
   changes nothing; nothing is ever planned in a plan's place without `--replan`. A create item
   in a job without `_sources/` is refused (its quotes could not be checked; edits that add no
-  quote go on). Exit codes: 0 the plan is applied and recorded (the baseline advanced), a plan
+  quote go on). One run finishes the plan, however long it is: it works in passes of at most 25
+  items, on the one plan and under the one lock, and starts the next by itself. Unless it is
+  stopped, it leaves items pending only when a pass applies nothing or after 20 passes. A long
+  plan takes proportionally longer: about $1.30 and 5 minutes per new page, as an order of
+  magnitude. Exit codes: 0 the plan is applied and recorded (the baseline advanced), a plan
   written by `--dry-run`, or the baseline marked; 1 infrastructure, preflight, a wiki that is
   not whole, an engine stop or an interruption (the item in flight is reverted first); 2 usage,
   no baseline (an `ingest` records one, or `--mark-applied` by hand), or a plan that cannot be
@@ -128,12 +132,13 @@ contract fixes what callers touch so the engine can change freely underneath.
   `.wiki/runs/reweave-<ts>/result.json` per invocation in clause 12's shape plus
   `kind: "reweave"`, `outcome` (`applied`, `partial`, `failed`, `blocked`, `errored`,
   `nothing to do`, `planned`, `marked`), `reason` (one sentence; for `errored`,
-  `errored[0].reason`), `warnings[]`, `exit_code`, `trigger`, `plan_id`, `items`,
+  `errored[0].reason`), `warnings[]`, `exit_code`, `trigger`, `plan_id`, `items`, `passes`,
   `pages_created`, `pages_edited`, `history_notes`, `baseline_advanced` and `lint` (a lint
   hold is the run's one `blocked[]` entry, kind `lint`, its `reason` naming the first new
   error; an `engine` entry in `errored[]` names the step that stopped and why), copied to
   `.wiki/last-reweave.json`, which holds the run's record at `status: in_progress` (`verdict`
-  null) from the moment its engine starts until the run ends. A caller gates on that file,
+  null) from the moment its engine starts until the run ends, its counts brought up to date by
+  each new pass. The record is the whole run's, over all its passes. A caller gates on that file,
   not on the exit code: the wiki is in line with its lens only when `status` is `final`,
   `outcome` is `applied` (`baseline_advanced` true) and `failed[]` is empty. `ingest-*`
   results and `last-run.json` are unchanged by it. In Resolve the weaver resolver runs
