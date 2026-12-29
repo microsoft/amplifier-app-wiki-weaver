@@ -70,6 +70,8 @@ See [DEMO.md](DEMO.md) for a full demo walkthrough and [docs/](docs/) for design
 
 ## Releasing changes on v4
 
+Open known gaps to batch into the next release: [docs/KNOWN-GAPS.md](docs/KNOWN-GAPS.md).
+
 **Every merge to `v4` ships to production.** Hosted Resolve builds its V4 workers
 from the tip of this branch. Staging rebuilds about every 20 minutes; production
 promotes staging's latest daily at 06:00 UTC. A revert is also a new commit, so
