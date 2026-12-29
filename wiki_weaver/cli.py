@@ -805,12 +805,15 @@ def _reweave_warnings(data: dict, rows: list[dict], notes: list[str], more: list
             out.append(f"{sid}: the new page cites nothing from {months}")
     pending = (data.get("items") or {}).get("pending")
     if pending and data["verdict"] in ("partial", "failed", "blocked"):
-        why = (
-            f"the run stopped at its limit of {MAX_PASSES} passes"
-            if data["passes"] >= MAX_PASSES
-            else "the run stopped because its last pass applied none of the items it tried"
+        out.append(
+            f"{pending} item(s) left pending: "
+            + (
+                f"the run stopped at its limit of {MAX_PASSES} passes; run again"
+                if data["passes"] >= MAX_PASSES
+                else "the run stopped because its last pass applied none of the items it tried; "
+                "fix what failed them, then run again"
+            )
         )
-        out.append(f"{pending} item(s) left pending ({why}): run again")
     return out
 
 

@@ -133,7 +133,7 @@ def test_one_run_finishes_a_plan_larger_than_a_pass(tmp_path: Path, monkeypatch)
     assert [s["name"] for s in data["sources"]] == ["e1", "e2", "e3", "e4", "e5"]
     assert data["pages_edited"] == [f"{p}.md" for p in PEOPLE]
     assert data["model_calls_by_node"] == {"plan": 1, "build": 0, "edit": 5}
-    assert data["warnings"] == [] and "run" not in data["reason"].split("applied and recorded")[1]
+    assert data["warnings"] == [] and "again" not in data["reason"]
     assert not any(REMARK in (w / f"{p}.md").read_text() for p in PEOPLE)
     # one run, one plan: both carry its name, as the weaver resolver needs to tell whose plan it is
     assert data["plan_id"] == data["run_id"]
@@ -207,7 +207,7 @@ def test_a_pass_that_applies_nothing_ends_the_run(tmp_path: Path, monkeypatch):
     assert data["baseline_advanced"] is False
     (left,) = data["warnings"]
     assert left.startswith("2 item(s) left pending") and "applied none" in left
-    assert "run again" in left
+    assert "fix what failed them, then run again" in left  # it would start with the same two
 
 
 def test_a_later_pass_that_applies_nothing_ends_the_run(tmp_path: Path, monkeypatch):

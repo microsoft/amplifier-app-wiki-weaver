@@ -61,7 +61,7 @@ LAST_REL = ".wiki/last-reweave.json"
 CURRENT = "rw_current.json"  # the item in flight, in .wiki/work/
 DATA = Path(__file__).resolve().parent / "data" / "reweave"
 
-MAX_ITEMS_PER_RUN = 25  # items per engine run, which bounds its steps: one pass of a reweave
+MAX_ITEMS_PER_RUN = 25  # items per engine run (the engine bounds its steps): one pass
 MAX_PASSES = 20  # passes per reweave: a safety ceiling (500 items), not a budget
 PART_MAX_PAGES = 40  # an edit call reads at most this many pages' matches...
 PART_MAX_CHARS = 150_000  # ...and this many characters of matched lines

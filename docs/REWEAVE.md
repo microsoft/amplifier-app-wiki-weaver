@@ -163,10 +163,13 @@ when:
   two model calls;
 - **it has made 20 passes** (500 items). This is a safety ceiling, not a budget.
 
-The last two can leave items `pending`. `warnings[]` then says how many and why, the
-baseline holds, and another run goes on with them. An item is tried once a run: one
-that fails waits for the next run, whichever pass it was in. An engine stop or an
-interruption ends the run in any pass, as [below](#apply-journal-and-recovery).
+The last two can leave items `pending`. `warnings[]` then says how many and why, and
+the baseline holds. After 20 passes, run again. After a pass that applied nothing, fix
+the cause first: the next run starts with the same items.
+
+An item is tried once a run: one that fails waits for the next run, whichever pass it
+was in. An engine stop or an interruption ends the run in any pass, as
+[below](#apply-journal-and-recovery).
 
 **A long plan takes proportionally longer:** about $1.30 and 5 minutes per new page,
 as an order of magnitude. Thirty new pages are about two and a half hours and $40.
