@@ -13,6 +13,7 @@ node's first call on a page in a run only:
     now-bad         so does the Current state
     now-same        the new Current state is the old one, word for word
     lost            the comparison finds an old claim lost
+    missing         it finds nothing for or against an old claim whose quote stands
     unsupported     it finds a new claim without support
     overtaken       it finds an old claim overtaken
     no-gain         it finds that nothing is gained
@@ -148,6 +149,8 @@ def compare(c: Path) -> bool:
         said = "say that the rollout is hers"
         lost = {"claim": "she leads it", "status": "lost", "evidence": cite and cite.group(0)}
         out["old_claims"].append({**claim, **lost, "note": said})
+    if call.on("missing") and out["old_claims"]:
+        out["old_claims"][0]["status"] = "not_found"
     if call.on("overtaken"):
         out["old_claims"].append({**claim, "claim": "it is on Monday", "status": "overtaken"})
     if call.on("unsupported"):

@@ -269,10 +269,11 @@ NC = "now compare"
         ("no-gain", "kept_old", "nothing gained", NC),
         ("no-gain,overtaken", "replaced", "it corrects what no longer held", NC),
         ("lost-once", "replaced", "It says how it began", f"{NC} {NC}"),
-        ("lost", "kept_old", "after a second attempt: 1 claim(s) lost", f"{NC} {NC}"),
+        ("lost", "kept_old", "after 3 comparisons: 1 claim(s) lost", f"{NC} {NC} {NC}"),
         ("unsupported-once", "replaced", "It says how it began", f"{NC} {NC}"),
-        ("unsupported", "kept_old", "0 claim(s) lost, 1 new claim(s)", f"{NC} {NC}"),
-        ("lost-once,unsupported", "kept_old", "after a second attempt", f"{NC} {NC}"),
+        ("unsupported", "kept_old", "0 claim(s) lost, 1 new claim(s)", f"{NC} {NC} {NC}"),
+        ("lost-once,unsupported", "kept_old", "after 3 comparisons", f"{NC} {NC} {NC}"),
+        ("missing-once", "replaced", "It says how it began", f"{NC} {NC}"),
         ("junk-compare-once", "replaced", "It says how it began", f"{NC} compare"),
         ("junk-compare", "held", "no usable answer twice", f"{NC} compare"),
     ],
@@ -309,6 +310,26 @@ def test_the_writers_never_see_the_old_sections_and_are_told_what_was_lost(w: Pa
             assert not any(x in text for x in was)
     again = mine[3]["files"]["dream_input.md"]  # its own first attempt, and what it lost
     assert "say that the rollout is hers" in again and "sections.md" not in mine[3]["files"]
+    first, second = (mine[k]["files"]["dream_input.md"] for k in (2, 4))
+    assert "# This is a re-check" not in first and "# The attempt it judged" not in again
+    assert "# This is a re-check" in second and "say that the rollout is hers" in second
+
+
+def test_an_old_claim_whose_quote_stands_goes_back_once_and_then_blocks_nothing(w: Path):
+    """The record is partly a digest: a claim it does not bear out may still be so."""
+    old = read(w, WREN)
+    _, data, _ = dream(w, "--pages", WREN, "--no-across", mode="missing")
+    (page,) = data["pages"]
+    run = [r for r in calls(w) if r["node"] == "now"]
+    assert page["now"] == "replaced" and derived.current_state(read(w, WREN)) != old
+    assert len(run) == 2 and "Its quote stands in its source" in run[1]["files"]["dream_input.md"]
+
+
+def test_a_section_may_be_dated_by_a_record_entry_whose_source_has_no_date(w: Path):
+    body = "It stands."
+    entry = "- 2031-09-09: moved on"
+    assert dr._as_of(w, "2031-09-09", body) != "2031-09-09"
+    assert dr._as_of(w, "2031-09-09", body, entry) == "2031-09-09"
 
 
 def test_the_steps_are_given_the_recent_sources_or_told_there_are_none(w: Path):

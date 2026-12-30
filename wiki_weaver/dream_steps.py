@@ -390,12 +390,18 @@ def step_now_take(run_dir: str) -> str:
         _save_cur(cur)
         return "commit"
     cur.update(new=section, tries=1)
-    return _go(cur, "compare", "compare")
+    return _go(cur, "compare", "compare", _recheck(cur))
+
+
+def _recheck(cur: dict) -> str:
+    """What a comparison after the first is given besides the two sections (dream.recheck)."""
+    prior = cur.get("prior")
+    return dr.recheck(prior["cmp"], prior["new"]) + "\n" if prior else ""
 
 
 def step_compare_take(run_dir: str) -> str:
     """Decide between the old Current state and the new (dream.verdict): `again` sends the new
-    one back, once, with what it lost or cannot support; `commit` otherwise. An answer that is
+    one back, until its ROUNDS are up, with what it lost or cannot support; `commit` otherwise. An answer that is
     not in its form is asked for once more (`retry`), and after that the old one stays."""
     cur = _cur()
     had_old = bool(cur["old"].strip())
@@ -405,7 +411,7 @@ def step_compare_take(run_dir: str) -> str:
         cmp, problems = dr.read_compare(text, had_old)
     if problems and cur["tries"] < dr.ATTEMPTS:
         cur["tries"] += 1
-        return _go(cur, "compare", "retry", dr.again(text, problems))
+        return _go(cur, "compare", "retry", _recheck(cur) + dr.again(text, problems))
     if problems:
         why = f"the comparison gave no usable answer twice: {'; '.join(problems[:3])}"
         cur["now"] = {"outcome": dr.HELD, "why": why}
@@ -416,10 +422,13 @@ def step_compare_take(run_dir: str) -> str:
     cur["claims"] = dict(Counter(c["status"] for c in cmp["old_claims"]))
     cur["unsupported_new"] = len(cmp["unsupported_new_claims"])
     cur["not_found"] = [c["claim"] for c in cmp["old_claims"] if c["status"] == dr.NOT_FOUND]
-    outcome, why = dr.verdict(cmp, had_old, last=cur["round"] > 1)
-    if outcome == dr.AGAIN:
-        cur.update(round=2, tries=1)
-        return _go(cur, "now", "again", dr.again(cur["new"], dr.compare_findings(cmp)))
+    outcome, why = dr.verdict(cmp, had_old, last=cur["round"] >= dr.ROUNDS)
+    findings = dr.compare_findings(cmp)
+    if cur["round"] == 1:  # once: what the record lacks and cannot be restored blocks nothing
+        findings += dr.still_quoted(W, cmp["old_claims"])
+    if outcome == dr.AGAIN or (cur["round"] == 1 and findings and outcome != dr.KEPT_OLD):
+        cur.update(round=cur["round"] + 1, tries=1, prior={"cmp": cmp, "new": cur["new"]})
+        return _go(cur, "now", "again", dr.again(cur["new"], findings))
     cur["now"] = {"outcome": outcome, "why": why}
     _save_cur(cur)
     return "commit"

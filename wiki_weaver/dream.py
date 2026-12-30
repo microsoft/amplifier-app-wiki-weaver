@@ -75,7 +75,7 @@ NODE_MAX = 220_000  # all the input files of one step
 SOURCES_MAX = 80_000  # recent_sources.md
 CONTEXT_MAX = 60_000  # the lens and the standing corrections, in every input
 LINE_MAX = 1_900
-SECTION_ROOM = 12_000  # kept free in an input for the section written, thrice: see page_room
+SECTION_ROOM = 12_000  # kept free in an input for the section written, four times: see page_room
 DATE_LINE = 22  # `- s<id>: YYYY-MM-DD`, a source's line in the across step's index
 ROOM_MIN = 30_000  # with less than this for its record and sources, a page is held
 
@@ -84,7 +84,9 @@ PAIR = "sections.md"  # the old Current state and the new, for the comparison on
 BATCH, INDEX, SECTIONS = "history_batch.md", "across_index.md", "across_pages.md"
 OUT_MD, OUT_JSON = "dream_out.md", "dream_out.json"
 
+ENTRY_DAY_RE = re.compile(r"^(?:\S+: )?- \**(\d{4}-\d{2}-\d{2})\b", re.MULTILINE)  # a dated entry
 ATTEMPTS = 2  # one model call, then once more with the findings
+ROUNDS = 3  # comparisons of a page's new Current state before the old one stays
 MAX_ENTRIES, STORY_MAX = 15, 4_000  # Turning points: entries, and characters of them
 NOTES_BAD_MAX = 0.10  # more of a batch's notes than this with a citation not in the file: again
 SUMMARY_MAX, RELATION_MAX = 300, 300
@@ -740,20 +742,48 @@ def render_input(wiki: Path, step: str, given: list[str], tail: str = "") -> str
 
 
 def again(earlier: str, findings: list[str], cap: int = 14_000) -> str:
-    """The end of a second attempt's input: the first one, within ``cap``, and what to fix."""
+    """The end of a further attempt's input: the latest one, within ``cap``, and what to fix."""
     listed = "".join(f"- {f}\n" for f in findings)
     return (
-        f"# Your first attempt\n\n{clip(earlier.strip() or '(nothing usable)', cap)}\n\n"
+        f"# Your latest attempt\n\n{clip(earlier.strip() or '(nothing usable)', cap)}\n\n"
         f"# The checker's findings on it: fix every one\n\n{clip(listed, 8_000)}"
     )
 
 
+def recheck(cmp: dict, judged: str) -> str:
+    """The end of a re-check's input: the earlier check, and the attempt it judged. Without
+    them the checker judges unchanged text afresh each time, and no rewrite settles."""
+    kept = ("old_claims", "unsupported_new_claims", "gain")
+    text = json.dumps({k: cmp.get(k) for k in kept}, ensure_ascii=False, indent=1)
+    return (
+        "# This is a re-check. The earlier check\n\n"
+        f"{clip(text, 24_000)}\n\n# The attempt it judged\n\n{clip(judged.strip(), 14_000)}\n"
+    )
+
+
+def still_quoted(wiki: Path, claims: list[dict]) -> list[str]:
+    """Findings for old claims the comparison could not find evidence for (`not_found`) though
+    a quote they carry stands in its source: the record is partly a digest, so what it lacks
+    may still be so."""
+    sources, out = lg.source_versions(wiki), []
+    for c in claims:
+        cites = [m for m in ck.CITE_RE.finditer(c["claim"]) if c["status"] == NOT_FOUND]
+        stands = []
+        for m in cites:
+            _, text = sources.get(int(m.group(1)), ("", ""))
+            if normalize_ws(m.group(2)) in normalize_ws(text):
+                stands.append(m.group(0))
+        if stands:
+            out.append(f"Lost: {normalize_ws(c['claim'])} (Its quote stands in its source.)")
+    return out
+
+
 def page_room(wiki: Path, old_state: str) -> int:
     """How much of NODE_MAX a page's record and recent sources may take: what is left beside
-    the longest instructions, the context, the old section, the new one, and a first attempt
-    with the findings on it. TooBig when that is too little to dream from."""
+    the longest instructions, the context, the old section, the new one, and an earlier
+    attempt with what the checker said of it. TooBig when that is too little to dream from."""
     longest = max(size(instructions(s)) for s in ("story", "now", "compare"))
-    fixed = longest + size(context_text(wiki)) + size(old_state) + 3 * SECTION_ROOM
+    fixed = longest + size(context_text(wiki)) + size(old_state) + 4 * SECTION_ROOM
     if (room := NODE_MAX - fixed) < ROOM_MIN:
         raise TooBig(
             f"its Current state ({size(old_state):,} characters), the lens and the corrections "
@@ -891,16 +921,18 @@ def check_now(wiki: Path, name: str, page: str, answer: str, record: str) -> tup
         problems.append("the section is empty")
     if unclosed_fence(body) is not None:
         problems.append("a code fence in it never closes")
-    section = f"## Current state (as of {_as_of(wiki, heading[-11:-1], body)})\n\n{body}\n"
+    section = f"## Current state (as of {_as_of(wiki, heading[-11:-1], body, record)})\n\n{body}\n"
     return section, problems + section_findings(wiki, name, page, section, record)
 
 
-def _as_of(wiki: Path, given: str, body: str) -> str:
+def _as_of(wiki: Path, given: str, body: str, record: str = "") -> str:
     """The section's date: ``given``, unless it is earlier than the latest source the section
-    cites, or later than every source the wiki has; then the latest it cites (or has). A heading
-    must not make a page look fresher, or staler, than what it rests on."""
+    cites, or later than every source the wiki has and every dated entry of the ``record`` (some
+    sources have no date of their own); then the latest it cites (or has). A heading must not
+    make a page look fresher, or staler, than what it rests on."""
     dates = SourceDates(wiki)
-    newest = max((d for d in map(dates, dates.known) if d), default=given)
+    entries = (m.group(1) for m in ENTRY_DAY_RE.finditer(record))
+    newest = max([d for d in map(dates, dates.known) if d] + list(entries), default=given)
     cited = max((d for c, _ in ck.CITE_RE.findall(body) if (d := dates(int(c)))), default="")
     return given if cited <= given <= newest else cited or newest
 
@@ -960,7 +992,7 @@ def verdict(cmp: dict, had_old: bool, last: bool) -> tuple[str, str]:
     unsupported = cmp["unsupported_new_claims"]
     if lost or unsupported:
         why = f"{len(lost)} claim(s) lost, {len(unsupported)} new claim(s) without support"
-        return (KEPT_OLD, f"after a second attempt: {why}") if last else (AGAIN, why)
+        return (KEPT_OLD, f"after {ROUNDS} comparisons: {why}") if last else (AGAIN, why)
     wrong = [c for c in cmp["old_claims"] if c["status"] in (UNSUPPORTED, OVERTAKEN)]
     if had_old and not cmp["gain"] and not wrong:
         return KEPT_OLD, "nothing gained: only the wording would differ"
