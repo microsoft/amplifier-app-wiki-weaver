@@ -1,6 +1,6 @@
 """wiki-weaver CLI: a dispatcher.
 
-Verbs that need a model (init --purpose / interview, ingest, ask) launch
+Verbs that need a model (init --purpose / interview, ingest, reweave, dream, ask) launch
 ``dot-runner run pipeline/<graph>.dot``. Everything else is plain Python.
 This module never calls a model.
 """
@@ -16,6 +16,8 @@ import signal
 import subprocess
 import sys
 import time
+from collections import Counter
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -55,6 +57,7 @@ CORPUS_IGNORES = (
     ".wiki/ingest.lock",
     ".wiki/last-run.json",
     ".wiki/last-reweave.json",
+    ".wiki/last-dream.json",
     ".DS_Store",
 )
 
@@ -622,12 +625,32 @@ def _ingest_locked(corpus: Path, a: argparse.Namespace) -> int:
 
 
 class Terminated(SystemExit):
-    """SIGTERM, raised in the main thread while a reweave runs: the run stops its engine,
-    recovers the item in flight and writes its final result before it exits 1."""
+    """SIGTERM, raised in the main thread while a reweave or a dream runs: the run stops its
+    engine, recovers the item in flight and writes its final result before it exits 1."""
 
 
 def _terminate(*_) -> None:
     raise Terminated(1)
+
+
+def _run_locked(corpus: Path, run: Callable[[], int]) -> int:
+    """``run`` under the ingest lock, SIGTERM raised as Terminated meanwhile."""
+    trust_corpus(corpus)
+    lock = pidlock.lock_path(corpus)
+    if not pidlock.acquire(lock):
+        print(
+            f"wiki-weaver: another run holds {corpus} (PID {pidlock.holder(lock)}); skipping",
+            file=sys.stderr,
+        )
+        return rs.EXIT_LOCKED
+    prev_term = signal.signal(signal.SIGTERM, _terminate)
+    prev_int = signal.getsignal(signal.SIGINT)
+    try:
+        return run()
+    finally:
+        signal.signal(signal.SIGTERM, prev_term)
+        signal.signal(signal.SIGINT, prev_int)
+        pidlock.release(lock)
 
 
 def _reweave_usage(a: argparse.Namespace) -> str | None:
@@ -658,22 +681,7 @@ def cmd_reweave(a: argparse.Namespace) -> int:
     if a.previous_lens and not Path(a.previous_lens).expanduser().is_file():
         print(f"wiki-weaver: --previous-lens {a.previous_lens}: not a file", file=sys.stderr)
         return rs.EXIT_USAGE
-    trust_corpus(corpus)
-    lock = pidlock.lock_path(corpus)
-    if not pidlock.acquire(lock):
-        print(
-            f"wiki-weaver: another run holds {corpus} (PID {pidlock.holder(lock)}); skipping",
-            file=sys.stderr,
-        )
-        return rs.EXIT_LOCKED
-    prev_term = signal.signal(signal.SIGTERM, _terminate)
-    prev_int = signal.getsignal(signal.SIGINT)
-    try:
-        return _reweave_locked(corpus, a)
-    finally:
-        signal.signal(signal.SIGTERM, prev_term)
-        signal.signal(signal.SIGINT, prev_int)
-        pidlock.release(lock)
+    return _run_locked(corpus, lambda: _reweave_locked(corpus, a))
 
 
 # reweave's verdicts and exit codes. Beyond ingest's: a dry run that wrote a plan, a baseline
@@ -832,10 +840,12 @@ def _left_for_another_pass(corpus: Path, rows: list[dict], new: list[dict], pass
     return len(rw.items_left(plan, {r["source"] for r in rows}))
 
 
-def _reweave_stop_reason(run_dir: Path, engine_dir: Path, trace: list[dict], rc: int) -> str:
+def _stop_reason(
+    run_dir: Path, engine_dir: Path, trace: list[dict], rc: int, models: tuple[str, ...]
+) -> str:
     """Why the engine stopped, from what its pass left (its logs in ``engine_dir``): the step's
-    own reason (stop.json), else the last node that failed (a model step's cause from its
-    status.json), else the engine's exit code."""
+    own reason (stop.json), else the last node that failed (the cause from its status.json when
+    it is one of ``models``, the graph's model steps), else the engine's exit code."""
     from .reweave import jread
     from .reweave_steps import STOP, model_failure
 
@@ -848,7 +858,7 @@ def _reweave_stop_reason(run_dir: Path, engine_dir: Path, trace: list[dict], rc:
         if t.get("status") != "success" and t.get("node_id") not in (None, "start", "stop", "done")
     ]
     if failed:
-        if failed[-1] in ("plan", "build", "edit"):
+        if failed[-1] in models:
             return model_failure(run_dir, failed[-1])[1]
         fatal = _engine_git_fatal(engine_dir, trace)
         return f"{failed[-1]} failed" + (f": {fatal}" if fatal else "")
@@ -1124,7 +1134,7 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
             if rc != 0 or any(
                 t.get("status") != "success" for t in trace if t.get("node_id") == "stop"
             ):
-                why = _reweave_stop_reason(run_dir, engine_dir, trace, rc)
+                why = _stop_reason(run_dir, engine_dir, trace, rc, ("plan", "build", "edit"))
                 errored.append(
                     {
                         "kind": "engine",
@@ -1149,6 +1159,335 @@ def _reweave_locked(corpus: Path, a: argparse.Namespace) -> int:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
         why = "SIGTERM" if isinstance(exc, Terminated) else f"{type(exc).__name__}: {exc}"
         errored.append({"kind": "interrupted", "reason": f"reweave interrupted: {why}"})
+        if state["touched"]:
+            _recover_after(corpus, errored, warnings)
+        if run_dir is not None:
+            done(rs.EXIT_ERRORED)
+        if isinstance(exc, Exception):
+            print(f"wiki-weaver: {exc}", file=sys.stderr)
+            return rs.EXIT_ERRORED
+        raise
+
+
+def _dream_usage(a: argparse.Namespace) -> str | None:
+    """The flag combinations dream refuses before it touches the wiki."""
+    others = (a.dry_run, a.pages is not None, a.all, a.max_pages, a.no_across, a.no_now)
+    if a.undo is not None and any(others):
+        return "--undo takes no other dream flag"
+    if a.pages is not None and a.all:
+        return "--pages names the pages to dream and --all takes every one: pass one"
+    if a.pages is not None and not a.pages.replace(",", " ").strip():
+        return "--pages names no page"
+    return None
+
+
+def cmd_dream(a: argparse.Namespace) -> int:
+    """Look back over an existing wiki and rewrite what hindsight changes on its pages, under
+    the ingest lock (wiki_weaver.dream, pipeline/dream.dot)."""
+    corpus = Path(a.wiki).expanduser().resolve()
+    if not corpus.is_dir():
+        print(f"wiki-weaver: wiki dir not found: {corpus}", file=sys.stderr)
+        return rs.EXIT_ERRORED
+    usage = _dream_usage(a)
+    if usage:
+        print(f"wiki-weaver: {usage}", file=sys.stderr)
+        return rs.EXIT_USAGE
+    return _run_locked(corpus, lambda: _dream_locked(corpus, a))
+
+
+# dream's verdicts and exit codes follow reweave's. `partial` is EXIT_PARTIAL: some pages
+# dreamed, others held or left. A dry run that listed pages and an --undo are successes, 0.
+DREAM_EXIT = {
+    **rs.EXIT_FOR_VERDICT,
+    "partial": rs.EXIT_PARTIAL,
+    "planned": 0,
+    "undone": 0,
+}
+DREAM_OUTCOME = {
+    "converged": "dreamed",
+    "partial": "partial",
+    "failed": "failed",
+    "errored": "errored",
+    "empty": "nothing to do",
+    "planned": "planned",
+    "undone": "undone",
+}
+
+
+def dream_verdict(rows: list[dict], errored: list[dict], left: list[str], across: dict) -> str:
+    """A dream's verdict, from its page rows, its errors, the pages it did not get to and what
+    the step across the pages came to: `errored`; `converged` when all it had to do is done;
+    `partial` when some is, `failed` when none; `empty` when there was nothing to do."""
+    if errored:
+        return "errored"
+    did = sum(r.get("status") == "converged" for r in rows) + bool(across.get("ran"))
+    short = sum(r.get("status") == "failed" for r in rows) + len(left) + bool(across.get("failed"))
+    if not short:
+        return "converged" if did else "empty"
+    return "partial" if did else "failed"
+
+
+def _dream_reason(data: dict) -> str:
+    """One sentence for result.json `reason`: why the run ended as it did."""
+    from .reweave import _names, _short
+
+    v, pages = data["verdict"], data["pages"]
+    if v == "errored":
+        return data["errored"][0]["reason"]
+    if v == "empty":
+        return "nothing to do: no page changed since its last dream"
+    if v == "undone":
+        return f"{data['undone']} says again what it said before its last dream"
+    if v == "planned":
+        across = ", then the step across the pages" if data["across_owed"] else ""
+        return f"{len(data['due'])} page(s) due{across}; nothing was changed"
+    dreamed = [p for p in pages if p["status"] == "converged"]
+    parts, across = [], data["across"]
+    if of := len(pages) + len(data["pages_left"]):
+        parts.append(
+            f"{len(dreamed)} of {of} page(s) dreamed: "
+            f"{sum(p['now'] == 'replaced' for p in dreamed)} Current state(s) replaced, "
+            f"{sum(p['story'] == 'written' for p in dreamed)} with Turning points"
+        )
+    if across.get("ran"):
+        parts.append(f"across the pages: {across['links_added']} link(s) added")
+    if data["failed"]:
+        held = (f"{f['source']} ({_short(f['reason'], 160)})" for f in data["failed"][:5])
+        parts.append(f"held: {'; '.join(held)}")
+    if data["pages_left"]:
+        parts.append(f"not reached: {_names(data['pages_left'])} ({data['stopped'] or 'stopped'})")
+    if across.get("failed"):
+        parts.append(f"across the pages, not read: {'; '.join(across['failed'][:3])}")
+    if v != "converged":
+        parts.append("what is left is still due: run again")
+    return "; ".join(parts)
+
+
+def _dream_warnings(data: dict) -> list[str]:
+    """What a person should look at though the run did what it could."""
+    from .dream import PREVIOUS_DIR
+
+    out = []
+    for p in data["pages"]:
+        if p["status"] != "converged":
+            continue
+        if p["story"] == "held":
+            out.append(f"{p['page']}: Turning points left as they were: {p['story_why']}")
+        if p["now"] == "held":
+            out.append(f"{p['page']}: Current state left as it was: {p['now_why']}")
+        if p["now"] == "replaced" and p["claims_not_found"]:
+            out.append(
+                f"{p['page']}: {len(p['claims_not_found'])} claim(s) of its old Current state "
+                f"were found nowhere in its record (what it said: {PREVIOUS_DIR}/{p['page']})"
+            )
+    failed = data["notes_on_history"].get("failed") or {}
+    out += [f"{vol}: no notes: {why}" for vol, why in failed.items()]
+    return out + [f"{d['page']}: not dreamed: {d['why']}" for d in data["unfit"]]
+
+
+def _dream_locked(corpus: Path, a: argparse.Namespace) -> int:
+    from . import dream as dr
+    from . import reweave as rw
+
+    started, t0 = datetime.now(UTC), time.time()
+    run_id, run_dir = "", None
+    errored: list[dict] = []
+    warnings: list[str] = []
+    state: dict = {"verdict": None, "touched": False, "passes": 0, "due": [], "unfit": []}
+    state.update(across_owed=False, undone=None)
+
+    def record(status: str) -> dict:
+        rows = jlines(run_dir / "changes.jsonl") if run_dir else []
+        trace = _trace(run_dir / "engine") if run_dir else []
+        per_node = {n: sum(t.get("node_id") == n for t in trace) for n in dr.MODEL_STEPS}
+        progress = (rw.jread(run_dir / "progress.json", {}) if run_dir else {}) or {}
+        rec = (rw.jread(run_dir / "record.json", {}) if run_dir else {}) or {}
+        tried = {r["source"] for r in rows}
+        left = [p for p in progress.get("pages") or [] if p not in tried]
+        across = {k: v for k, v in (progress.get("across") or {}).items() if k != "next"}
+        claims: Counter = Counter()
+        for r in rows:
+            claims.update(r.get("claims") or {})
+        data = rs.build(
+            run_id=run_id,
+            status=status,
+            rows=rows,
+            errored=errored,
+            extra={
+                "kind": "dream",
+                "started": started.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "finished": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+                if status == "final"
+                else None,
+                "wall_seconds": round(time.time() - t0, 1),
+                "dry_run": a.dry_run,
+                "no_across": a.no_across,
+                "no_now": a.no_now,
+                "due": state["due"],
+                "unfit": state["unfit"],
+                "across_owed": state["across_owed"],
+                "undone": state["undone"],
+                "passes": state["passes"],
+                "pages": [
+                    {"page": r["source"], **{k: r.get(k) for k in dr.ROW_KEYS}} for r in rows
+                ],
+                "pages_left": left,
+                "stopped": rec.get("stopped") or "",
+                "claims": dict(claims),
+                "unsupported_new_claims": sum(r.get("unsupported_new_claims") or 0 for r in rows),
+                "notes_on_history": progress.get("notes") or {},
+                "across": across,
+                "model_calls": sum(per_node.values()),
+                "model_calls_by_node": per_node,
+                "tokens": rw.usage(run_dir / "engine") if run_dir else {},
+                "wiki_weaver_version": resolve_version(__version__),
+            },
+        )
+        if status != "final":
+            return {**data, "verdict": None, "outcome": "in progress", "reason": "", "warnings": []}
+        verdict = state["verdict"] or dream_verdict(rows, errored, left, across)
+        data["verdict"] = "errored" if errored else verdict
+        data["outcome"] = DREAM_OUTCOME[data["verdict"]]
+        data["reason"] = _dream_reason(data)
+        data["warnings"] = [*warnings, *_dream_warnings(data)]
+        return data
+
+    def save(data: dict) -> None:
+        """The run's record, and the copy that travels (.wiki/runs/ does not)."""
+        if run_dir is not None:
+            rs.write(run_dir / "result.json", data)
+            rs.write(corpus / dr.LAST_REL, data)
+
+    def done(code: int | None = None) -> int:
+        data = record("final")
+        data["exit_code"] = code = DREAM_EXIT[data["verdict"]] if code is None else code
+        save(data)
+        keys = ("run_id", "verdict", "outcome", "reason", "counts", "model_calls", "wall_seconds")
+        print(json.dumps({k: data.get(k) for k in keys}))
+        return code
+
+    def stop(code: int | None = None) -> int:
+        """End the run before it touched the wiki, for what ``errored`` says."""
+        for e in errored:
+            print(f"wiki-weaver: {e['reason']}", file=sys.stderr)
+        return done(code)
+
+    def undo(name: str) -> int:
+        """--undo: refused (dr.Refused) before the wiki is touched, or done in one commit."""
+        dr.undone(corpus, name)
+        scaffold(corpus)
+        commit_pending(corpus, "chore: snapshot before dream --undo")
+        paths = dr.undo(corpus, name)
+        line = f"**Dream undone**: {name} says again what it said before its last dream."
+        rw.append_log(corpus, f"## {rw.today()} \u00b7 {run_id}\n\n{line}")
+        _commit_paths(corpus, [*paths, "log.md"], f"dream: undo {name}")
+        state.update(verdict="undone", undone=name)
+        return done()
+
+    try:
+        run_id, run_dir = new_run_dir(wiki_runs(corpus), "dream")
+        last = rw.jread(corpus / dr.LAST_REL, {})
+        if isinstance(last, dict) and last.get("status") == "in_progress":
+            dead = (
+                f"the previous dream ({last.get('run_id')}) did not finish: it was stopped before "
+                "it could record an end. Without .git and .wiki/work/ from that run, a page it "
+                "was writing cannot be told apart from the owner's edits"
+            )
+            warnings.append(dead)
+            print(f"wiki-weaver: {dead}", file=sys.stderr)
+        problems = _preflight(corpus)
+        if a.dry_run or a.undo is not None:  # no model: the engine and its key are not needed
+            problems = [p for p in problems if "dot-runner" not in p and "API_KEY" not in p]
+        elif gone := dr.missing_instructions():
+            problems.append(f"broken install: data/dream/ lacks {', '.join(gone)}")
+        if problems:
+            errored += [{"kind": "preflight", "reason": f"preflight: {p}"} for p in problems]
+            return stop()
+        ok, msg = recover(corpus)
+        if not ok:
+            errored.append({"kind": "recovery", "reason": f"{msg}; not starting"})
+            return stop()
+        if msg:
+            print(f"wiki-weaver: {msg}", file=sys.stderr)
+            warnings.append(f"recovered what a run that died left: {msg}")
+        # Every refusal is decided before the run touches the wiki, as reweave's are.
+        try:
+            if a.undo is not None:
+                return undo(dr.page_name(a.undo))
+            if missing := rw.missing_index_pages(corpus):
+                why = (
+                    f"index.md links to {len(missing)} page(s) not in this wiki "
+                    f"({', '.join(missing[:5])}): dream needs the whole wiki, not the pages one "
+                    "job carries"
+                )
+                errored.append({"kind": "preflight", "reason": why})
+                return stop()
+            due, state["unfit"] = dr.due_pages(corpus, (a.pages or "").split(","), a.all)
+            owed = not a.no_across and bool(dr.read_state(corpus).get("across_due"))
+        except dr.Refused as e:
+            errored.append({"kind": "usage", "reason": str(e)})
+            return stop(rs.EXIT_USAGE)
+        # A page dreamed makes the step across the pages owed (dream_steps.step_page_commit).
+        state.update(due=due[: a.max_pages], across_owed=owed or bool(due and not a.no_across))
+        if a.dry_run:
+            for d in state["due"]:
+                print(f"{d['page']}: {d['why']}")
+            if len(due) > len(state["due"]):
+                print(f"and {len(due) - len(state['due'])} more, over --max-pages {a.max_pages}")
+        if a.dry_run or not (due or owed):
+            state["verdict"] = "planned" if due or owed else "empty"
+            return done()
+        scaffold(corpus)
+        commit_pending(corpus, "chore: snapshot before dream")
+        state["touched"] = True
+        params = {
+            "run_dir": str(run_dir),
+            "pages": a.pages or "-",
+            "all": "1" if a.all else "0",
+            "max_pages": str(a.max_pages or "-"),
+            "no_across": "1" if a.no_across else "0",
+            "no_now": "1" if a.no_now else "0",
+            "cap": str(dr.PAGES_PER_PASS),
+        }
+        # One pass is one engine run (the engine bounds its steps); the run makes passes, on one
+        # run dir, until dr_record says that no work is left or that the last pass did none.
+        while True:
+            save(record("in_progress"))
+            (run_dir / "record.json").unlink(missing_ok=True)  # the last pass's: stale from here
+            state["passes"] += 1
+            engine_dir = run_dir / "engine" / f"pass-{state['passes']:02d}"
+            rc = run_graph(
+                "dream",
+                corpus,
+                params,
+                engine_dir,
+                log_file=run_dir / "engine.log",
+                own_group=True,
+            )
+            trace = _trace(engine_dir)
+            if rc != 0 or any(
+                t.get("status") != "success" for t in trace if t.get("node_id") == "stop"
+            ):
+                why = _stop_reason(run_dir, engine_dir, trace, rc, dr.MODEL_STEPS)
+                logs = f"logs: .wiki/runs/{run_id}/engine.log"
+                errored.append({"kind": "engine", "reason": f"engine stopped: {why} ({logs})"})
+                break
+            rec = rw.jread(run_dir / "record.json", {}) or {}
+            if not rec.get("more"):
+                break
+            print(
+                f"wiki-weaver: pass {state['passes']} done, {len(rec['pages_left'])} page(s) "
+                "left: starting another",
+                file=sys.stderr,
+            )
+        _recover_after(corpus, errored, warnings)
+        return done()
+    except BaseException as exc:
+        with contextlib.suppress(ValueError):  # finish the cleanup; the caller restores them
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+        why = "SIGTERM" if isinstance(exc, Terminated) else f"{type(exc).__name__}: {exc}"
+        errored.append({"kind": "interrupted", "reason": f"dream interrupted: {why}"})
         if state["touched"]:
             _recover_after(corpus, errored, warnings)
         if run_dir is not None:
@@ -1423,6 +1762,45 @@ def build_parser() -> argparse.ArgumentParser:
         help="diff the lens against FILE instead of the last applied lens",
     )
     s.set_defaults(func=cmd_reweave)
+
+    s = sub.add_parser(
+        "dream",
+        help="look back over the wiki and rewrite what hindsight changes on its pages",
+        description=(
+            "For each page that changed since its last dream: write its Turning points (how its "
+            "subject came to be where it is) and its Current state again, from its whole record, "
+            "and keep the old Current state unless the new one loses nothing and gains something. "
+            "Then read what the pages say of each other: links are added, everything else is "
+            "proposed in .wiki/dream/proposals.md. Runs under the ingest lock; ingest never "
+            "starts it. Do not modify the wiki while it runs."
+        ),
+    )
+    s.add_argument("--wiki", default=".", help="wiki directory (default: .)")
+    s.add_argument(
+        "--dry-run", action="store_true", help="list the pages that are due, and why; no model"
+    )
+    s.add_argument("--pages", default=None, metavar="A,B", help="these pages, changed or not")
+    s.add_argument("--all", action="store_true", help="every page, changed or not")
+    s.add_argument(
+        "--max-pages",
+        type=_positive_int,
+        default=None,
+        metavar="N",
+        help="at most N pages, those never dreamed or longest since first",
+    )
+    s.add_argument(
+        "--no-across", action="store_true", help="skip the step that reads the pages together"
+    )
+    s.add_argument(
+        "--no-now", action="store_true", help="write Turning points only; no Current state"
+    )
+    s.add_argument(
+        "--undo",
+        default=None,
+        metavar="PAGE",
+        help="put back what PAGE's two sections said before its last dream; no model",
+    )
+    s.set_defaults(func=cmd_dream)
 
     s = sub.add_parser("ask", help="answer a question from the wiki")
     s.add_argument("question")
