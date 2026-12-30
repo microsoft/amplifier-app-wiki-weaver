@@ -698,22 +698,28 @@ def recent_sources(wiki: Path, text: str, cap: int) -> str:
 # ---------------------------------------------------------------- a step's input
 
 
-def context_text(wiki: Path) -> str:
-    """The lens and the owner's standing corrections, as every step is given them. When they do
-    not fit CONTEXT_MAX the oldest corrections, by file name, are left out and named."""
-    lens = lens_text(wiki).strip()
-    room = CONTEXT_MAX - size(lens)
+def corrections_shown(wiki: Path) -> tuple[list[str], list[str]]:
+    """(the owner's standing corrections as every step is given them, the names of those left
+    out). When they do not fit CONTEXT_MAX beside the lens the oldest, by file name, give way."""
+    room = CONTEXT_MAX - size(lens_text(wiki).strip())
     shown: list[str] = []
-    left_out = []
+    left_out: list[str] = []
     for name in sorted(current_corrections(wiki), reverse=True):
         block = f"## {name}\n\n{read_text(Path(wiki) / 'lens' / 'corrections' / name).strip()}\n"
         if left_out or size(block) > room:
-            left_out.append(name)
+            left_out.insert(0, name)
             continue
         room -= size(block)
         shown.insert(0, block)
-    note = f"\n(Left out for length: {_names(sorted(left_out))}.)\n" if left_out else ""
+    return shown, left_out
+
+
+def context_text(wiki: Path) -> str:
+    """The lens and the owner's standing corrections, as every step is given them."""
+    shown, left_out = corrections_shown(wiki)
+    note = f"\n(Left out for length: {_names(left_out)}.)\n" if left_out else ""
     corrections = "\n".join(shown) or "(none)\n"
+    lens = lens_text(wiki).strip()
     return f"# The lens\n\n{lens}\n\n# The owner's corrections\n\n{corrections}{note}"
 
 
@@ -1204,9 +1210,10 @@ def across_groups(hubs: list[tuple[str, str, str]], cap: int) -> list[list[str]]
     return groups
 
 
-def index_lines(wiki: Path, shown: str) -> str:
+def index_lines(wiki: Path, shown: str, cap: int) -> str:
     """index.md's line for each hub page, opening with its `[[name]]`; and the date of each
-    source ``shown`` cites, which its statements are dated by."""
+    source ``shown`` cites, which its statements are dated by. Over ``cap`` the index is cut,
+    never the dates."""
     idx = contained_file(wiki, "index.md")
     lines = []
     for ln in slim_index(read_text(idx)).splitlines() if idx else []:
@@ -1224,14 +1231,15 @@ def index_lines(wiki: Path, shown: str) -> str:
     dates = SourceDates(wiki)
     ids = sorted({int(c) for c, _ in ck.CITE_RE.findall(shown)})
     dated = "".join(f"- s{i}: {dates(i) or 'unknown'}\n" for i in ids)
-    return f"# The index\n\n{text}\n\n# Dates of the sources cited, by id\n\n{dated or '(none)'}\n"
+    foot = f"\n\n# Dates of the sources cited, by id\n\n{dated or '(none)'}\n"
+    return clip(f"# The index\n\n{text}", cap - size(foot)) + foot
 
 
 def across_inputs(wiki: Path, pages: list[str], findings: str = "") -> dict[str, str]:
     """The input files of the across step for one group of ``pages``."""
     group = [h for h in hubs_with_sections(wiki) if h[0] in pages]
     shown = clip("".join(_shown(*h) for h in group), FILE_MAX - 1_000)
-    index = clip(index_lines(wiki, shown), FILE_MAX - 1_000)
+    index = index_lines(wiki, shown, FILE_MAX - 1_000)
     given = [
         listed(INDEX, index, "the index, a line per page by its [[name]], and the sources' dates."),
         listed(SECTIONS, shown, f"the Current state and Turning points of {len(group)} pages."),
@@ -1244,7 +1252,7 @@ def across_room(wiki: Path) -> int:
     """How much of a group's inputs its pages may take, beside the instructions, the context,
     the index and what a second attempt has to fix."""
     fixed = size(instructions("across")) + size(context_text(wiki)) + 2 * SECTION_ROOM
-    index = min(size(index_lines(wiki, "")), FILE_MAX) + 10_000  # and the dates it cites
+    index = size(index_lines(wiki, "", FILE_MAX)) + 10_000  # and the dates it cites
     return max(min(FILE_MAX - 2_000, NODE_MAX - fixed - index), 20_000)
 
 

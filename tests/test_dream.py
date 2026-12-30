@@ -5,6 +5,7 @@ undoing it, and the proposals across pages. No engine and no model."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -624,11 +625,21 @@ OWNS = f"Ivo owns the gateway firmware {Q_FIRM}."
 
 
 def test_the_index_names_pages_as_links_and_dates_the_cited_sources(w: Path):
-    text = dr.index_lines(w, f"{Q_ROLL} {Q_CLAY}")
+    text = dr.index_lines(w, f"{Q_ROLL} {Q_CLAY}", dr.FILE_MAX)
     assert (
         "- [[wren-talbot]] Wren Talbot \u00b7 2031-03-02 \u00b7 Wren Talbot on the orchard" in text
     )
     assert "source-2031" not in text and "- s1: 2031-03-02\n- s3: 2031-02-20\n" in text
+
+
+def test_an_index_cut_to_fit_keeps_the_dates_of_the_sources(w: Path, monkeypatch):
+    """The across step dates every statement by them."""
+    idx = w / "index.md"
+    idx.write_text(idx.read_text() + "".join(f"- a line on subject {n}\n" for n in range(400)))
+    monkeypatch.setattr(dr, "FILE_MAX", 6_000)
+    index = dr.across_inputs(w, [IVO, WREN])[dr.INDEX]
+    assert "[cut here to fit]" in index and dr.size(index) <= 5_000
+    assert re.search(r"^- s\d+: 2031-\d{2}-\d{2}$", index, re.MULTILINE)
 
 
 def test_pages_are_grouped_by_type_and_a_type_is_split_only_when_it_must_be(w: Path):

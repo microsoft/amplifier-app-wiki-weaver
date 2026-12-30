@@ -497,6 +497,21 @@ def test_a_page_that_leaves_no_room_for_its_record_is_held_with_no_model_call(w:
     assert "for its record" in data["failed"][0]["reason"] and clean(w)
 
 
+def test_a_run_says_which_corrections_did_not_fit(w: Path):
+    """The model is told in its input; a person is told in the record and on stderr."""
+    for n in range(1, 6):
+        note = w / "lens" / "corrections" / f"2031-0{n}-01 c.md"
+        note.write_text(f"Fix: number {n}\n" + "x " * 9_000)
+    commit(w, "long corrections")
+    for args in (("--dry-run",), ("--pages", WREN, "--no-across")):
+        code, data, out = dream(w, *args)
+        (said,) = [x for x in data["warnings"] if "corrections" in x]
+        assert code == 0 and said in out
+        assert "2031-01-01 c.md" in said and "2031-05-01 c.md" not in said
+    given = calls(w, "story")[0]["files"]["dream_input.md"]
+    assert "number 5" in given and "number 1\n" not in given
+
+
 # ---------------------------------------------------------------- across the pages
 
 

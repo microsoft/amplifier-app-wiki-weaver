@@ -150,16 +150,19 @@ wall time. `warnings[]` lists what a person should look at.
 4. **A long record is cut to fit 100,000 characters.** The page's own entries go
    in first, then its notes, then other pages, and each month keeps an equal
    share. `log.md` and `record_cut` in the record say what was left out.
-5. **A subject is found by name:** its title, its file name, and `aliases` in its
+5. **The lens and your corrections share 60,000 characters.** Past that the oldest
+   corrections, by file name, are left out of every step. `warnings[]` names them,
+   in a dry run too.
+6. **A subject is found by name:** its title, its file name, and `aliases` in its
    frontmatter. Lines that call it something else are missed.
-6. **A large wiki is read in groups in step 4,** by page type. A contradiction
+7. **A large wiki is read in groups in step 4,** by page type. A contradiction
    between pages in different groups can be missed.
-7. **Some links do not last.** On a page without Turning points the link sits
+8. **Some links do not last.** On a page without Turning points the link sits
    under Current state, which ingest rewrites when a source next touches the page.
-8. **Code checks that a quote is real, not that it bears out the claim.** That is
+9. **Code checks that a quote is real, not that it bears out the claim.** That is
    the comparison's job, and the comparison is a model.
-9. **In a job without `_sources/`,** pages are dreamed without source text, and
-   only quotes the record already holds can be used.
+10. **In a job without `_sources/`,** pages are dreamed without source text, and
+    only quotes the record already holds can be used.
 
 ---
 

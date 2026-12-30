@@ -1429,6 +1429,12 @@ def _dream_locked(corpus: Path, a: argparse.Namespace) -> int:
             return stop(rs.EXIT_USAGE)
         # A page dreamed makes the step across the pages owed (dream_steps.step_page_commit).
         state.update(due=due[: a.max_pages], across_owed=owed or bool(due and not a.no_across))
+        if (due or owed) and (left_out := dr.corrections_shown(corpus)[1]):
+            warnings.append(
+                f"{len(left_out)} of the owner's corrections do not fit beside the lens, and no "
+                f"model step is given them: {', '.join(left_out)}"
+            )
+            print(f"wiki-weaver: {warnings[-1]}", file=sys.stderr)
         if a.dry_run:
             for d in state["due"]:
                 print(f"{d['page']}: {d['why']}")
