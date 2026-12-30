@@ -1,5 +1,8 @@
 # Dream
 
+> **Experimental, and off by default.** Try it on a copy of a wiki first, and read the pages
+> it writes before you rely on them.
+
 `wiki-weaver dream` looks back over an existing wiki. Ingest updates a page one
 source at a time, so no update knows what came later. A dream reads all the wiki
 holds on a subject at once and writes what hindsight shows.
@@ -22,7 +25,7 @@ not a reweave planner.
      dated and cited entries. A subject with none gets no section.
    - `## Current state`: where it stands now. The model writes it without seeing
      the old one, then compares the two claim by claim. If the new one lost a
-     claim, or makes one it cannot support, it goes back once. It replaces the
+     claim, or makes one it cannot support, it goes back, at most twice. It replaces the
      old one only when nothing is lost, every claim has support, and a reader
      gains something or an old claim no longer held. Otherwise the old one stays.
 4. **Reads the pages together** and writes contradictions, links and missing
@@ -73,8 +76,8 @@ It needs the whole wiki (a job that carries only some of the pages is refused),
 the engine and the API key that ingest needs, and the ingest lock. Do not change
 the wiki while it runs.
 
-**Model calls:** usually 3 a page, at most 10 when every step has to be asked
-again, and one for each group of pages in step 4. The first run also reads every
+**Model calls:** 3 a page when the first draft stands, at most 14 when every step has
+to be asked again, and one or two for each group of pages in step 4. The first run also reads every
 history file in the wiki, even with `--max-pages 1`: one call for each 100,000
 characters or so, once ever. Notes run on Sonnet, the rest on Opus.
 
@@ -142,9 +145,11 @@ wall time. `warnings[]` lists what a person should look at.
 
 ## Known limits
 
-1. **It has not been run with real models yet.** The tests use fake ones, so how
-   good the sections are, what a page costs and how long it takes are not known.
-   Start with a few pages and read them.
+1. **It is experimental.** It has run with real models, but the automated tests use
+   fake ones, so they do not show how good the sections are. Nothing checks that a
+   quote in Turning points bears out its claim; only Current state gets that check.
+   A first run reads every history file, so it can take long. Start with a few pages
+   and read them.
 2. **A changed lens or correction makes no page due.** Use `--pages` or `--all`.
 3. **Notes are written once.** Later steps never see what they left out. To have
    a file read again, delete its notes; the next run that dreams a page reads it.

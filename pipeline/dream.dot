@@ -8,8 +8,8 @@
 //     -> dr_story_take -> now (MODEL) -> dr_now_take -> compare (MODEL) -> dr_compare_take ->
 //     dr_page_commit. Each take step checks the answer and asks once more, with what is wrong; a
 //     comparison that finds a claim lost or without support sends the new Current state back,
-//     once, and after that the old one stays. A model step that fails -> dr_page_hold: the page
-//     stays as it was, and due. The other pages go on.
+//     until it has been compared dream.ROUNDS times, and after that the old one stays. A model
+//     step that fails -> dr_page_hold: the page stays as it was, and due. The other pages go on.
 //   Across the pages, a group at a time: dr_across_next -> across (MODEL) -> dr_across_take ...
 //     -> dr_across_commit: proposals written, links carried out, nothing else.
 //   dr_record: whether the run goes on to another pass.
@@ -139,7 +139,7 @@ digraph WikiWeaverDream {
     compare         -> dr_compare_take
     compare         -> dr_page_hold   [condition="outcome=fail", label="model step failed"]
     dr_compare_take -> compare        [condition="context.tool.last_line=retry && outcome=success", label="once more: not in its form"]
-    dr_compare_take -> now            [condition="context.tool.last_line=again && outcome=success", label="once: claims lost or unsupported"]
+    dr_compare_take -> now            [condition="context.tool.last_line=again && outcome=success", label="claims lost or unsupported"]
     dr_compare_take -> dr_page_commit [condition="context.tool.last_line=commit && outcome=success"]
     dr_compare_take -> dr_page_hold   [condition="context.tool.last_line=hold && outcome=success", label="input over the limit"]
     dr_compare_take -> stop           [condition="outcome=fail"]

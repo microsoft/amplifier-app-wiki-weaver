@@ -102,7 +102,7 @@ GIVE_UP = 3  # model steps failing in a row (a provider that is down) end the ru
 
 WRITTEN, NONE, HELD = "written", "none", "held"
 REPLACED, KEPT_OLD = "replaced", "kept_old"
-AGAIN = "again"  # a comparison's third answer: the new section goes back, once
+AGAIN = "again"  # a comparison's third answer: the new section goes back
 
 # data/dream/compare.md's answer: how an old claim fared (tests hold the two together)
 LOST, UNSUPPORTED, OVERTAKEN = "lost", "unsupported", "overtaken"
