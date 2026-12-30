@@ -719,7 +719,7 @@ def test_a_run_makes_as_many_passes_as_its_pages_need(w: Path, monkeypatch: pyte
 def test_a_pass_fits_the_engines_bound_on_steps():
     """dot-runner stops a run after 50 steps per node of its graph."""
     ns = nodes(GRAPH)
-    most = 8 + 5 * dr.BATCHES_PER_PASS + 22 * dr.PAGES_PER_PASS + 5 * dr.GROUPS_MAX
+    most = 8 + 5 * dr.BATCHES_PER_PASS + dr.PAGE_STEPS * dr.PAGES_PER_PASS + 5 * dr.GROUPS_MAX
     assert most <= 50 * len(ns)
     prompts = {n: a["prompt"] for n, a in ns.items() if a.get("shape") == "box"}
     assert set(prompts) == set(dr.MODEL_STEPS)

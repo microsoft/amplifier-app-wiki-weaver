@@ -93,9 +93,11 @@ SUMMARY_MAX, RELATION_MAX = 300, 300
 LINKS_PER_PAGE, LINKS_PER_RUN = 5, 60  # `Related:` lines
 
 # The engine ends a run after 50 steps per graph node (dream.dot: 21 nodes, 1,050 steps). A
-# notes batch and a group of pages cost at most 5 steps each, a page 22 (every retry taken), a
-# pass's own steps 8: 8 + 5 x 40 + 22 x 25 + 5 x 40 = 958.
-PAGES_PER_PASS = 25
+# notes batch and a group of pages cost at most 5 steps each, a page PAGE_STEPS (opening and
+# closing it, and two for each model call with every retry taken: the story, then a Current state
+# and a comparison a round), a pass's own steps 8: 8 + 5 x 40 + 30 x 20 + 5 x 40 = 1,008.
+PAGE_STEPS = 2 + 2 * ATTEMPTS * (1 + 2 * ROUNDS)
+PAGES_PER_PASS = 20
 BATCHES_PER_PASS = 40
 GROUPS_MAX = 40
 GIVE_UP = 3  # model steps failing in a row (a provider that is down) end the run
