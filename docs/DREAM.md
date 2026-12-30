@@ -1,11 +1,12 @@
 # Dream
 
 > **Experimental, and off by default.** Try it on a copy of a wiki first, and read the pages
-> it writes before you rely on them.
+> it writes before you rely on them. **On a page with a long history, most of what the wiki
+> holds may not reach the model:** see limit 4 below.
 
 `wiki-weaver dream` looks back over an existing wiki. Ingest updates a page one
-source at a time, so no update knows what came later. A dream reads all the wiki
-holds on a subject at once and writes what hindsight shows.
+source at a time, so no update knows what came later. A dream reads what the wiki
+holds on a subject together, as much as fits, and writes what hindsight shows.
 
 It runs only when you run it. No other verb starts it or suggests it, and it is
 not a reweave planner.
@@ -18,9 +19,9 @@ not a reweave planner.
 2. **Takes notes on the history files.** Each file in `history/` is read once,
    ever. A note whose quote is not in the file is dropped. A one-line summary of
    the file goes beside its link in the page's `## History` list.
-3. **Writes two sections of each page** from its whole record: the page's own
-   entries, the notes on its history files, what other pages say about it, and
-   the text of its most recent sources.
+3. **Writes two sections of each page** from its record: the page's own entries,
+   the notes on its history files, what other pages say about it, and the text of
+   its most recent sources. A long record is cut to fit (limit 4).
    - `## Turning points`: how the subject came to be where it is, in at most 15
      dated and cited entries. A subject with none gets no section.
    - `## Current state`: where it stands now. The model writes it without seeing
@@ -153,9 +154,13 @@ wall time. `warnings[]` lists what a person should look at.
 2. **A changed lens or correction makes no page due.** Use `--pages` or `--all`.
 3. **Notes are written once.** Later steps never see what they left out. To have
    a file read again, delete its notes; the next run that dreams a page reads it.
-4. **A long record is cut to fit 100,000 characters.** The page's own entries go
-   in first, then its notes, then other pages, and each month keeps an equal
-   share. `log.md` and `record_cut` in the record say what was left out.
+4. **A long record is cut to fit, and a large page can lose most of it.** A page's
+   record is held to 100,000 characters, less when the lens is long. The page's own
+   entries go in first, then the notes on its history, then what other pages say, and
+   each month keeps an equal share. On a page with a long history the notes fill the
+   room, so few or no lines from other pages get in. The run does not stop or warn:
+   look at `record_cut` in the record, or at `log.md`, before you judge a dreamed page.
+   A better design would let the model search the notes and history itself.
 5. **The lens and your corrections share 60,000 characters.** A longer lens is
    refused. When the corrections do not fit beside it the oldest, by file name, are
    left out of every step; `warnings[]` names them, in a dry run too. All sizes are
