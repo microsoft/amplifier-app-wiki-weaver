@@ -74,8 +74,14 @@ def test_a_no_llm_sdk_imports():
     assert not offenders, offenders
 
 
-def test_four_graphs_exist():
-    assert {g.name for g in GRAPHS} == {"ingest.dot", "init.dot", "ask.dot", "reweave.dot"}
+def test_five_graphs_exist():
+    assert {g.name for g in GRAPHS} == {
+        "ingest.dot",
+        "init.dot",
+        "ask.dot",
+        "reweave.dot",
+        "dream.dot",
+    }
 
 
 def test_b_every_box_node_has_inline_prompt():
@@ -86,9 +92,9 @@ def test_b_every_box_node_has_inline_prompt():
                 boxes += 1
                 if not attrs.get("prompt", "").strip():
                     missing.append(f"{g.name}:{nid}")
-    assert boxes == 10, (
-        "expected 10 box nodes (brief, lists, write, index, draft, pick, answer, plan, build, "
-        f"edit); got {boxes}"
+    assert boxes == 15, (
+        "expected 15 box nodes (brief, lists, write, index, draft, pick, answer, plan, build, "
+        f"edit, notes, story, now, compare, across); got {boxes}"
     )
     assert not missing, missing
 

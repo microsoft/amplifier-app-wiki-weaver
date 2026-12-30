@@ -1,4 +1,4 @@
-"""Tool-node glue for the four graphs: deterministic shell steps, no inference.
+"""Tool-node glue for the graphs: deterministic shell steps, no inference.
 
 Each graph's parallelogram nodes run ``"$py" -m wiki_weaver.steps <step> [args]`` with the
 corpus as the working directory. A step prints one routing token on its last stdout line.
@@ -7,6 +7,7 @@ corpus as the working directory. A step prints one routing token on its last std
 from __future__ import annotations
 
 import difflib
+import importlib
 import itertools
 import json
 import os
@@ -1613,8 +1614,9 @@ STEP_ENV = {
     "ask_emit": ("ASK_DIR", "FMT"),
 }
 
-# reweave's steps (pipeline/reweave.dot) live in wiki_weaver.reweave_steps, which builds on
-# this module; each is imported when it runs.
+# reweave's steps (pipeline/reweave.dot) live in wiki_weaver.reweave_steps, and dream's
+# (pipeline/dream.dot) in wiki_weaver.dream_steps, which build on this module; each is imported
+# when it runs.
 REWEAVE_STEPS = (
     "rw_begin",
     "rw_plan_next",
@@ -1628,19 +1630,38 @@ REWEAVE_STEPS = (
 )
 
 
-def _reweave_step(name: str):
-    """A reweave step that, when it stops the run, says why in the run dir (stop.json, which
-    the CLI copies into result.json's errored[]: the engine's logs do not leave Resolve). A
-    StepStop or PlanError is a refusal with a reason, not a crash: its message, and exit 1."""
+DREAM_STEPS = (
+    "dr_begin",
+    "dr_notes_next",
+    "dr_notes_take",
+    "dr_page_next",
+    "dr_story_take",
+    "dr_now_take",
+    "dr_compare_take",
+    "dr_page_commit",
+    "dr_page_hold",
+    "dr_across_next",
+    "dr_across_take",
+    "dr_across_commit",
+    "dr_record",
+)
+
+
+def _step_of(verb: str, name: str):
+    """A step of ``verb`` (reweave or dream) that, when it stops the run, says why in the run
+    dir (stop.json, which the CLI copies into result.json's errored[]: the engine's logs do not
+    leave Resolve). A StepStop or PlanError is a refusal with a reason, not a crash: its
+    message, and exit 1."""
 
     def run(*args: str) -> str:
         from . import reweave, reweave_steps
 
         try:
-            return reweave_steps.STEPS[name](*args)
+            module = importlib.import_module(f".{verb}_steps", __package__)
+            return module.STEPS[name](*args)
         except (reweave.StepStop, reweave.PlanError) as e:
             reweave_steps.note_stop(args, name, str(e))
-            print(f"reweave: {name}: {e}", file=sys.stderr)
+            print(f"{verb}: {name}: {e}", file=sys.stderr)
             sys.exit(1)
         except SystemExit as e:
             if e.code not in (0, None):
@@ -1654,10 +1675,13 @@ def _reweave_step(name: str):
     return run
 
 
-STEPS.update({name: _reweave_step(name) for name in REWEAVE_STEPS})
-STEP_ENV.update({name: ("RUN_DIR",) for name in REWEAVE_STEPS})
+STEPS.update({name: _step_of("reweave", name) for name in REWEAVE_STEPS})
+STEPS.update({name: _step_of("dream", name) for name in DREAM_STEPS})
+STEP_ENV.update({name: ("RUN_DIR",) for name in (*REWEAVE_STEPS, *DREAM_STEPS)})
 STEP_ENV["rw_begin"] = ("RUN_DIR", "DRY_RUN", "SOURCES", "PREVIOUS_LENS", "YES")
 STEP_ENV["rw_item_next"] = ("RUN_DIR", "CAP")
+STEP_ENV["dr_begin"] = ("RUN_DIR", "PAGES", "ALL", "MAX_PAGES", "NO_ACROSS", "NO_NOW")
+STEP_ENV["dr_page_next"] = ("RUN_DIR", "CAP")
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -17,7 +17,7 @@ import pytest
 from engine import ENGINE
 
 PIPELINE = Path(__file__).parent.parent / "pipeline"
-GRAPHS = ["init.dot", "ingest.dot", "ask.dot"]
+GRAPHS = ["init.dot", "ingest.dot", "ask.dot", "dream.dot"]
 
 _RESOLVE = r"""
 import json, sys
@@ -69,3 +69,14 @@ def test_every_box_node_resolves_provider_and_model() -> None:
 def test_writer_runs_on_sonnet() -> None:
     write = _resolved()[str(PIPELINE / "ingest.dot")]["write"]
     assert write == {"provider": "anthropic", "model": "sonnet"}
+
+
+def test_a_dream_reads_history_on_sonnet_and_judges_on_opus() -> None:
+    dream = _resolved()[str(PIPELINE / "dream.dot")]
+    assert {n: m["model"] for n, m in dream.items()} == {
+        "notes": "sonnet",
+        "story": "opus",
+        "now": "opus",
+        "compare": "opus",
+        "across": "opus",
+    }
