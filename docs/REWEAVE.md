@@ -18,27 +18,24 @@ reweave is suggested. You run the reweave, and the wiki is back in line.
 
 ```mermaid
 flowchart LR
-    A["Edit lens or
-add correction"] --> B["Run ingest"]
-    B --> C{"Ingest says:
-reweave suggested"}
+    A["Edit lens or<br>add correction"] --> B["Run ingest"]
+    B --> C["Ingest says:<br>reweave suggested"]
     C --> D["Run reweave"]
-    D --> E["Wiki is in line
-(new baseline saved)"]
-    E -.->|"Next lens change"| A
+    D --> E["Wiki is in line<br>(new lens recorded)"]
+    E -.->|"next lens change"| A
 ```
 
-A single reweave run has four steps. For large changes it repeats in batches
-of up to 25 items.
+A single reweave run makes one plan, then works through it in batches of up to
+25 items. Each page is built or edited, then checked, then saved. Only when
+every item is done does it record the new lens as the one the wiki follows.
 
 ```mermaid
 flowchart LR
-    P[Plan] --> B["Build or
-edit pages"]
-    B --> C[Check]
-    C --> S["Save
-(update baseline)"]
-    S -.->|"More items left"| P
+    P["Make the plan<br>(once)"] --> B["Build or edit<br>a page"]
+    B --> C["Check it"]
+    C --> S["Save the page"]
+    S -.->|"more items left"| B
+    S --> R["All done:<br>record the new lens"]
 ```
 
 ## Running a reweave
@@ -50,7 +47,8 @@ applies it in the same run, with no review step. The plan it applied comes back
 with the wiki as `reweave_plan.md`.
 
 If a job ends `partial`, run another -- it plans what is left. If it ends
-`blocked`, fix the lint errors first (the plan listed them), then run again.
+`blocked`, fix the new lint errors first (the result lists them as `lint_new`),
+then run again. Don't just retry: the next job would treat those errors as old.
 Keep the wiki from before the job so you can go back if needed.
 
 ### At the command line
@@ -94,7 +92,8 @@ wiki-weaver reweave --wiki ./corpus --dry-run --replan
 - Touch `history/` or `_sources/` -- both are treated as read-only.
 - Re-ingest sources. It works only from the wiki's existing pages and
   citations.
-- Run while an ingest is in progress (it waits for the lock).
+- Run while an ingest is in progress. It stops at once with exit 75 instead of
+  waiting, so run it between ingests.
 - Restructure a page (add or remove headings). Structure changes reach
   existing pages only when they are next rebuilt by ingest.
 
@@ -102,8 +101,8 @@ wiki-weaver reweave --wiki ./corpus --dry-run --replan
 
 - **Undo:** keep the wiki from before the reweave. Restore it to go back.
   You can also add a correction to reverse a specific change.
-- **Blocked (exit 4):** new lint errors appeared. Fix them first, then run
-  again.
+- **Blocked (exit 4):** new lint errors appeared (listed as `lint_new` in the
+  result). Fix them first, then run again.
 - **Partial (exit 6):** some items were applied, others failed. Run again --
   the next run picks up where this one left off.
 - **Nothing happened (exit 3):** the wiki is already in line. There is nothing
@@ -119,7 +118,7 @@ wiki-weaver reweave --wiki ./corpus --dry-run --replan
 | Baseline | The saved copy of the lens and corrections that the wiki is currently in line with (stored in `.wiki/reweave/`). |
 | Plan | The list of pages to create or edit, produced by comparing the current lens with the baseline. |
 | Item | One entry in the plan: either a page to create or a set of lines to edit. |
-| Pass (batch) | One engine run of up to 25 items. A reweave makes as many passes as needed, up to the cost guard. |
+| Pass (batch) | Up to 25 items worked in one go. A reweave makes as many passes as it needs, up to 4 (the cost guard). |
 
 ---
 

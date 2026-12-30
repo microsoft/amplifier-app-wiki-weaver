@@ -78,12 +78,9 @@ build -- it does not restore the previous one.
 
 ```mermaid
 flowchart LR
-    A["Merge to v4"] --> B["Staging build
-(~20 min)"]
-    B --> C["Production
-(06:00 UTC daily)"]
-    C --> D["Team Pulse updates
-pin to new build"]
+    A["Merge to v4"] --> B["Staging build<br>(about 20 min)"]
+    B --> C["Production<br>(06:00 UTC daily)"]
+    C --> D["Team Pulse updates its pin<br>to the new build"]
 ```
 
 **Team Pulse accepts only one pinned build.** The environment variable
