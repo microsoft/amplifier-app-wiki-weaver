@@ -150,9 +150,10 @@ wall time. `warnings[]` lists what a person should look at.
 4. **A long record is cut to fit 100,000 characters.** The page's own entries go
    in first, then its notes, then other pages, and each month keeps an equal
    share. `log.md` and `record_cut` in the record say what was left out.
-5. **The lens and your corrections share 60,000 characters.** Past that the oldest
-   corrections, by file name, are left out of every step. `warnings[]` names them,
-   in a dry run too.
+5. **The lens and your corrections share 60,000 characters.** A longer lens is
+   refused. When the corrections do not fit beside it the oldest, by file name, are
+   left out of every step; `warnings[]` names them, in a dry run too. All sizes are
+   counted in bytes, so accented and non-Latin letters count for more than one.
 6. **A subject is found by name:** its title, its file name, and `aliases` in its
    frontmatter. Lines that call it something else are missed.
 7. **A large wiki is read in groups in step 4,** by page type. A contradiction

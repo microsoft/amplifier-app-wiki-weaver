@@ -512,6 +512,18 @@ def test_a_run_says_which_corrections_did_not_fit(w: Path):
     assert "number 5" in given and "number 1\n" not in given
 
 
+def test_a_lens_too_long_to_read_beside_the_rest_is_refused_at_the_start(w: Path):
+    """It cannot be cut, and with it no second attempt would fit: a run would stop half way."""
+    lens = w / "lens.md"
+    lens.write_text(lens.read_text() + "\n## Notes\n\n" + "a line of the lens\n" * 3_300)
+    commit(w, "a long lens")
+    for args in (("--dry-run",), ()):
+        code, data, out = dream(w, *args)
+        assert code == rs.EXIT_ERRORED and data["errored"][0]["kind"] == "preflight"
+        assert "lens.md is 6" in data["reason"] and "at most 60,000" in out and not calls(w)
+    assert clean(w)
+
+
 # ---------------------------------------------------------------- across the pages
 
 

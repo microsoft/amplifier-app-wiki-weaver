@@ -1414,12 +1414,19 @@ def _dream_locked(corpus: Path, a: argparse.Namespace) -> int:
         try:
             if a.undo is not None:
                 return undo(dr.page_name(a.undo))
+            why = ""
             if missing := rw.missing_index_pages(corpus):
                 why = (
                     f"index.md links to {len(missing)} page(s) not in this wiki "
                     f"({', '.join(missing[:5])}): dream needs the whole wiki, not the pages one "
                     "job carries"
                 )
+            elif (n := dr.size(rw.lens_text(corpus))) > dr.CONTEXT_MAX:
+                why = (
+                    f"lens.md is {n:,} characters: every step reads it whole beside the pages, so "
+                    f"dream takes one of at most {dr.CONTEXT_MAX:,}"
+                )
+            if why:
                 errored.append({"kind": "preflight", "reason": why})
                 return stop()
             due, state["unfit"] = dr.due_pages(corpus, (a.pages or "").split(","), a.all)

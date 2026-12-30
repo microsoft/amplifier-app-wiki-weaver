@@ -153,7 +153,8 @@ contract fixes what callers touch so the engine can change freely underneath.
   dream; `--dry-run` lists those pages and calls no model. `--pages` takes the pages named and
   `--all` every page, changed or not. `--undo` puts back what one page's two sections said
   before its last dream, with no model call, and is refused once either changed since. It
-  needs the whole wiki: one whose index.md links to pages not on disk stops with exit 1. Exit
+  needs the whole wiki: one whose index.md links to pages not on disk stops with exit 1, as
+  does one whose lens.md is over 60,000 bytes. Exit
   codes: 0 all that was due is done (also when a page keeps its old Current state), a dry run
   that found work, or an undo; 1 infrastructure, preflight, an engine stop or an interruption
   (the page in flight is put back first); 2 usage, a page that cannot be dreamed, or an undo

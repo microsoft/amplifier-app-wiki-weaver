@@ -76,6 +76,7 @@ SOURCES_MAX = 80_000  # recent_sources.md
 CONTEXT_MAX = 60_000  # the lens and the standing corrections, in every input
 LINE_MAX = 1_900
 SECTION_ROOM = 12_000  # kept free in an input for the section written, thrice: see page_room
+DATE_LINE = 22  # `- s<id>: YYYY-MM-DD`, a source's line in the across step's index
 ROOM_MIN = 30_000  # with less than this for its record and sources, a page is held
 
 INPUT, RECORD, RECENT = "dream_input.md", "record.md", "recent_sources.md"
@@ -1191,11 +1192,14 @@ def _shown(name: str, kind: str, both: str) -> str:
 
 
 def across_groups(hubs: list[tuple[str, str, str]], cap: int) -> list[list[str]]:
-    """The pages in groups whose sections fit ``cap`` together, page types kept together: a type
-    is split only when it does not fit alone, and small ones share a group."""
+    """The pages in groups whose sections, with the dates of the sources they cite, fit ``cap``
+    together, page types kept together: a type is split only when it does not fit alone, and
+    small ones share a group."""
     types: dict[str, list[tuple[str, int]]] = {}
     for name, kind, both in hubs:
-        types.setdefault(kind, []).append((name, min(size(wrap(_shown(name, kind, both))), cap)))
+        dates = DATE_LINE * len({c for c, _ in ck.CITE_RE.findall(both)})
+        n = size(wrap(_shown(name, kind, both))) + dates
+        types.setdefault(kind, []).append((name, min(n, cap)))
     groups: list[list[str]] = []
     room = 0
     for pages in types.values():
@@ -1213,7 +1217,7 @@ def across_groups(hubs: list[tuple[str, str, str]], cap: int) -> list[list[str]]
 def index_lines(wiki: Path, shown: str, cap: int) -> str:
     """index.md's line for each hub page, opening with its `[[name]]`; and the date of each
     source ``shown`` cites, which its statements are dated by. Over ``cap`` the index is cut,
-    never the dates."""
+    and the dates only when they do not fit without it."""
     idx = contained_file(wiki, "index.md")
     lines = []
     for ln in slim_index(read_text(idx)).splitlines() if idx else []:
@@ -1231,15 +1235,17 @@ def index_lines(wiki: Path, shown: str, cap: int) -> str:
     dates = SourceDates(wiki)
     ids = sorted({int(c) for c, _ in ck.CITE_RE.findall(shown)})
     dated = "".join(f"- s{i}: {dates(i) or 'unknown'}\n" for i in ids)
-    foot = f"\n\n# Dates of the sources cited, by id\n\n{dated or '(none)'}\n"
+    foot = clip(f"\n\n# Dates of the sources cited, by id\n\n{dated or '(none)'}\n", cap - 1_000)
     return clip(f"# The index\n\n{text}", cap - size(foot)) + foot
 
 
 def across_inputs(wiki: Path, pages: list[str], findings: str = "") -> dict[str, str]:
-    """The input files of the across step for one group of ``pages``."""
+    """The input files of the across step for one group of ``pages``. A page too long for a
+    group of its own is cut; then the index gives way to what is left."""
     group = [h for h in hubs_with_sections(wiki) if h[0] in pages]
-    shown = clip("".join(_shown(*h) for h in group), FILE_MAX - 1_000)
-    index = index_lines(wiki, shown, FILE_MAX - 1_000)
+    shown = clip("".join(_shown(*h) for h in group), across_room(wiki))
+    left = NODE_MAX - _across_fixed(wiki) - size(shown)
+    index = index_lines(wiki, shown, min(FILE_MAX, left) - 1_000)
     given = [
         listed(INDEX, index, "the index, a line per page by its [[name]], and the sources' dates."),
         listed(SECTIONS, shown, f"the Current state and Turning points of {len(group)} pages."),
@@ -1248,12 +1254,17 @@ def across_inputs(wiki: Path, pages: list[str], findings: str = "") -> dict[str,
     return {INPUT: text, INDEX: index, SECTIONS: shown}
 
 
+def _across_fixed(wiki: Path) -> int:
+    """What the across step reads beside the index and the pages: the instructions, the context
+    and, on a second attempt, the first one with the findings on it."""
+    return size(instructions("across")) + size(context_text(wiki)) + 2 * SECTION_ROOM
+
+
 def across_room(wiki: Path) -> int:
-    """How much of a group's inputs its pages may take, beside the instructions, the context,
-    the index and what a second attempt has to fix."""
-    fixed = size(instructions("across")) + size(context_text(wiki)) + 2 * SECTION_ROOM
-    index = size(index_lines(wiki, "", FILE_MAX)) + 10_000  # and the dates it cites
-    return max(min(FILE_MAX - 2_000, NODE_MAX - fixed - index), 20_000)
+    """How much of a group's inputs its pages may take, with the dates of the sources they cite:
+    what the rest leaves beside the whole index, and ROOM_MIN when that is less."""
+    index = size(index_lines(wiki, "", FILE_MAX))
+    return max(min(FILE_MAX, NODE_MAX - _across_fixed(wiki) - index) - 2_000, ROOM_MIN)
 
 
 SIDE = ("page", "statement", "date")

@@ -654,6 +654,45 @@ def test_pages_are_grouped_by_type_and_a_type_is_split_only_when_it_must_be(w: P
     assert "[[orchard-rollout]]" in files[dr.INDEX]
 
 
+@pytest.mark.parametrize(
+    ("rows", "cites", "words", "all_dated"),
+    [
+        (500, [25] * 60, 3, True),  # many short roll-ups: 1,500 sources to date
+        (1_600, [700], 9, True),  # one roll-up longer than the room there is
+        (500, [4_000], 0, False),  # one of little but citations: more dates than there is room for
+    ],
+)
+def test_a_second_attempt_of_the_across_step_fits_in_a_large_wiki(
+    w: Path, rows: int, cites: list[int], words: int, all_dated: bool
+):
+    """Each group leaves room for the longest first attempt and the findings on it, with a lens
+    near its cap. An input that does not fit is never handed to the model: it stops the run."""
+    lens, idx, sid = w / "lens.md", w / "index.md", 100
+    lens.write_text(lens.read_text() + "\n## Notes\n\n" + "a line of the lens\n" * 3_050)
+    listed = (
+        f"- [Page {n}](page-{n}.md) \u00b7 2031-03-02 \u00b7 something\n" for n in range(rows)
+    )
+    idx.write_text(idx.read_text() + "".join(listed))
+    for n, many in enumerate(cites):
+        ids = range(sid, sid := sid + many)
+        body = "".join(f'- It holds{" there" * words} [s{i}: "the words of {i}"].\n' for i in ids)
+        (w / f"big-{n}.md").write_text(
+            f"---\ntitle: Big {n}\ntype: person\nsources: []\n---\n# Big {n}\n\n"
+            f"## Current state (as of 2031-03-02)\n\n{body}"
+        )
+    hubs = dr.hubs_with_sections(w)
+    groups = dr.across_groups(hubs, dr.across_room(w))
+    assert sorted(n for g in groups for n in g) == sorted(h[0] for h in hubs)
+    findings = dr.again("x" * 40_000, ["y" * 300] * 60)
+    for g in groups:
+        dr.write_inputs(w, dr.across_inputs(w, g, findings))  # TooBig when it does not fit
+        index = (w / ".wiki" / "work" / dr.INDEX).read_text()
+        shown = (w / ".wiki" / "work" / dr.SECTIONS).read_text()
+        cited = {m.group(1) for m in ck.CITE_RE.finditer(shown)}
+        undated = [c for c in cited if f"\n- s{c}: " not in index]
+        assert not undated if all_dated or "ivo.md" in g else "[cut here to fit]" in index
+
+
 def test_only_proposals_whose_quotes_are_on_the_pages_are_kept(w: Path):
     answer = {
         "contradictions": [
