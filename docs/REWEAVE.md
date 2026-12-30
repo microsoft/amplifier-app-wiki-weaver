@@ -228,7 +228,8 @@ it gets back. Shipped planners:
 - **`corrections`**: compares `lens/corrections/*.md` to the applied set. Each
   new or changed correction file is a trigger.
 
-Not built yet: feedback-driven and scheduled ("dreaming") planners.
+Not built yet: a feedback-driven planner. Looking back over a wiki that nothing
+changed under is no planner but a verb of its own: see [DREAM.md](DREAM.md).
 
 ### Plan items
 
@@ -388,8 +389,8 @@ edited between two jobs is never flagged. If job after job says
    touch.** The planner puts a structure-only change under `no_change`; no edit
    item can add a heading. Existing pages get the new structure when they are
    next rebuilt or when a source touching them is ingested.
-2. **Not built yet: feedback-driven and scheduled ("dreaming") triggers.**
-   These are later planners on the same pluggable core (§12 of the design doc).
+2. **Not built yet: feedback-driven triggers.** This is a later planner on the
+   same pluggable core (§12 of the design doc).
 3. **An edit over more than 200 pages is refused.** A wiki-wide correction
    needs several items or scopes.
 4. **Builder variance.** Two builds from the same inputs can differ in which

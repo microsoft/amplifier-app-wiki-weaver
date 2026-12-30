@@ -16,6 +16,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
+from drfix import dream, dream_wiki
 from engine import needs_engine_and_key
 from test_steps import ORCHARD, cite, fake_brief, lists_loop, page, step
 
@@ -355,6 +356,31 @@ def test_c10_an_ingest_records_the_baseline_and_it_travels(
     _ingest(there, monkeypatch)
     for rel in files:
         assert (there / rel).read_bytes() == (one / rel).read_bytes(), rel
+
+
+# 10 (dream's files) ---------------------------------------------------------------------
+def test_c10_dream_state_and_record_travel_and_the_next_dream_goes_by_them(tmp_path: Path) -> None:
+    w = dream_wiki(tmp_path)
+    assert dream(w)[0] == 0
+    ignores = (w / ".gitignore").read_text().splitlines()
+    assert ".wiki/last-dream.json" in ignores  # like last-run.json: ignored, yet it travels
+    assert not any(x.startswith(".wiki/dream") for x in ignores)  # committed, and it travels
+    there = tmp_path / "elsewhere" / "c"
+    there.parent.mkdir()
+    _pack(w, there)
+    kept = [p.relative_to(w) for p in (w / ".wiki/dream").rglob("*") if p.is_file()]
+    assert len(kept) == 8  # state, two files of notes, three previous, the proposals twice
+    for rel in (*kept, ".wiki/last-dream.json"):
+        assert (there / rel).read_bytes() == (w / rel).read_bytes(), rel
+    code, data, _ = dream(there)
+    assert (code, data["outcome"]) == (3, "nothing to do")
+    assert dream(there, "--undo", "ivo")[0] == 0  # though no .git came with it
+    assert (there / "ivo.md").read_bytes() != (w / "ivo.md").read_bytes()
+    shutil.rmtree(there / ".wiki/dream")
+    code, data, _ = dream(there, "--dry-run")
+    assert code == 0 and {d["why"] for d in data["due"]} == {"never dreamed"}
+    code, data, _ = dream(there, "--undo", "wren-talbot")
+    assert code == 2 and "no dream to undo" in data["reason"]
 
 
 # 11 -------------------------------------------------------------------------------------

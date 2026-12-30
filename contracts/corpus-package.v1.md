@@ -21,9 +21,13 @@ _sources/<name>              retained raw source; appearing here = ingested
 .wiki/.processed.jsonl       ledger, one JSON object per line
 .wiki/runs/ingest-<ts>/result.json    outcome of one run (does not travel)
 .wiki/runs/reweave-<ts>/result.json   outcome of one reweave (does not travel)
-.wiki/last-run.json  .wiki/last-reweave.json   the latest of each, which travel
+.wiki/runs/dream-<ts>/result.json     outcome of one dream (does not travel)
+.wiki/last-run.json  .wiki/last-reweave.json  .wiki/last-dream.json   the latest of each,
+                             which travel
 .wiki/reweave/               the baseline (applied.json, lens.applied.md), recorded by the first
                              ingest, and a reweave plan (plan.json, plan.md)
+.wiki/dream/                 what a dream keeps: state.json, notes/, previous/, proposals.md
+                             and .json
 lens.md   lens/corrections/   feedback/log.jsonl
 index.md  log.md  source-<name>.md  <topic>.md
 ```
@@ -68,9 +72,9 @@ each part means, so any caller can swap the engine underneath without noticing.
 9. **Upstream-app policy at `.wiki/policy/schema.md` or `policy/schema.md` is read if
    present** and folded into the lens, so an upstream app's page types reach the writer.
 10. **Pages, `_sources/`, the ledger, `.wiki/failed/`, `.wiki/source-versions/`, the lens,
-    corrections, feedback, `.wiki/last-run.json`, `.wiki/reweave/` and `.wiki/last-reweave.json`
-    round-trip; `.wiki/runs`, `.wiki/snapshots`, `.wiki/work`, `.wiki/ingest.lock` and every
-    `.git` do not.**
+    corrections, feedback, `.wiki/last-run.json`, `.wiki/reweave/`, `.wiki/last-reweave.json`,
+    `.wiki/dream/` and `.wiki/last-dream.json` round-trip; `.wiki/runs`, `.wiki/snapshots`,
+    `.wiki/work`, `.wiki/ingest.lock` and every `.git` do not.**
     `.wiki/last-run.json` is the latest ingest's final `result.json`, copied out of
     `.wiki/runs/` so the run record survives the trip; `.wiki/last-reweave.json` is the same
     for `reweave`. `.wiki/reweave/` is what the wiki was last brought in line with (the
@@ -86,7 +90,12 @@ each part means, so any caller can swap the engine underneath without noticing.
     before it exits, when an error or SIGTERM stops it, so the package it returns carries no
     half-written item (only a kill that cannot be caught, SIGKILL, can leave one; such a run
     leaves `.wiki/last-reweave.json` at `status: in_progress`, its record since its engine
-    started, so ship back only a corpus whose `last-reweave.json` is `final`).
+    started, so ship back only a corpus whose `last-reweave.json` is `final`). `dream` does the
+    same with the page in flight and `.wiki/last-dream.json`. `.wiki/dream/` is what it keeps
+    between runs: what each page was when it was last dreamed, the notes on each history file,
+    and what a page said before, which `dream --undo` puts back. A job without it loses
+    nothing on a page, but every page is due again, every history file is read again, and
+    nothing can be undone.
     The corpus may carry its own git for page history, but that history does not
     survive Resolve; `init` re-initializes git when `.git` is absent. `.wiki/work/` is a run's
     scratch: on a laptop, scratch left behind means a run died and the next run stops; inside
@@ -105,6 +114,8 @@ each part means, so any caller can swap the engine underneath without noticing.
 - The inside of `lens.md` — promoted when anything other than WikiWeaver edits it (for
   example, proposed lens edits; lens-changes backlog 14).
 - The inside of `.wiki/reweave/` — state for `reweave`, not for callers; it travels whole.
+- The inside of `.wiki/dream/` — state for `dream`, not for callers; it travels whole. A
+  person reads `proposals.md`.
 - The citation syntax inside page bodies — promoted when a reader outside WikiWeaver
   parses citations rather than following them by eye.
 - Other `result.json` keys and ledger fields — promoted when a caller reads one.
@@ -128,7 +139,8 @@ each part means, so any caller can swap the engine underneath without noticing.
   `log.md` has the four frontmatter keys in clause 8.
 - Tar with the clause-10 exclusions, untar elsewhere: `init` exits 0, `.git` exists
   again, and ingesting the unchanged inbox adds no ledger lines.
-- `.wiki/last-reweave.json` is git-ignored and `.wiki/reweave/` is not (both travel).
+- `.wiki/last-reweave.json` is git-ignored and `.wiki/reweave/` is not (both travel); the same
+  holds for `.wiki/last-dream.json` and `.wiki/dream/`.
 - An ingest of a wiki with no `.wiki/reweave/` leaves `applied.json` and `lens.applied.md`
   there, committed; after the round trip, the next ingest leaves both byte-identical.
 - A light-format correction parses into its labelled parts; a file with no labels is taken

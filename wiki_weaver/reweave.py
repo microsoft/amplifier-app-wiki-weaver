@@ -14,8 +14,8 @@ Planners are pluggable (`Planner`, `PLANNERS`). A planner says what changed sinc
 last brought in line (`detect`), gives the plan model its instructions (a file in
 data/reweave/), checks the items it gets back (`check`) and records what was applied
 (`record`). Shipped: `lens` (lens.md against the last applied lens) and `corrections`
-(lens/corrections/*.md against the applied set). Feedback and dreaming are later planners on
-the same core.
+(lens/corrections/*.md against the applied set). Feedback is a later planner on the same
+core. Dreaming is not one: `wiki-weaver dream` (wiki_weaver.dream) stands on its own.
 
 `wiki-weaver ingest` starts and watches this: it records the baseline of a wiki that has none
 (`mark_applied`) and reports what changed since (`changed_since_baseline`). Only a completed

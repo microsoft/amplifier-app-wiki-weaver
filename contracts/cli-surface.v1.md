@@ -143,6 +143,31 @@ contract fixes what callers touch so the engine can change freely underneath.
   `outcome` is `applied` (`baseline_advanced` true) and `failed[]` is empty. `ingest-*`
   results and `last-run.json` are unchanged by it. In Resolve the weaver resolver runs
   `reweave --wiki <dir> --yes --replan`: one job that plans and applies, with no review.
+- The `dream` verb — promoted, as one clause, when a caller outside this repository runs it.
+  Today: `dream --wiki <dir> [--dry-run] [--pages A,B] [--all] [--max-pages N] [--no-across]
+  [--no-now] [--undo PAGE]`; it holds the ingest lock. No other verb runs it, and no `ingest`
+  result suggests it. It writes two sections of a page, `## Current state` and `## Turning
+  points`, a summary beside each history file the page lists, and the sources those sections
+  cite in its frontmatter; never `history/`, `_sources/`, `lens.md`, `lens/corrections/` or
+  the ledger. A page is due when it, or its list of history files, changed since its last
+  dream; `--dry-run` lists those pages and calls no model. `--pages` takes the pages named and
+  `--all` every page, changed or not. `--undo` puts back what one page's two sections said
+  before its last dream, with no model call, and is refused once either changed since. It
+  needs the whole wiki: one whose index.md links to pages not on disk stops with exit 1. Exit
+  codes: 0 all that was due is done (also when a page keeps its old Current state), a dry run
+  that found work, or an undo; 1 infrastructure, preflight, an engine stop or an interruption
+  (the page in flight is put back first); 2 usage, a page that cannot be dreamed, or an undo
+  that is refused; 3 nothing due; 5 nothing that was tried got done; 6 partial: some pages
+  dreamed, others held or not reached, and still due; 75 locked. It never exits 4. One
+  `.wiki/runs/dream-<ts>/result.json` per invocation in clause 12's shape plus `kind:
+  "dream"`, `outcome` (`dreamed`, `partial`, `failed`, `errored`, `nothing to do`, `planned`,
+  `undone`), `reason` (one sentence; for `errored`, `errored[0].reason`), `warnings[]`,
+  `exit_code`, `due[]` (`page`, `why`), `passes`, `pages[]` (each with `story`: `written`,
+  `none` or `held`; `now`: `replaced`, `kept_old` or `held`; and why), `pages_left[]`,
+  `claims` (the old claims by status), `notes_on_history`, `across`, `model_calls` and
+  `model_calls_by_node`, copied to `.wiki/last-dream.json`, which holds the run's record at
+  `status: in_progress` (`verdict` null) from the moment its engine starts until the run ends.
+  `ingest-*` results and `last-run.json` are unchanged by it.
 - Other verbs (`lint`, `migrate`, `schedule`, `supervise`) and unlisted flags —
   promoted when a caller outside this repository uses one.
 - Human-readable stdout and stderr — never promoted; parse `--json` and files.
