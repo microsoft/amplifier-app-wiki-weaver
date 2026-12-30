@@ -952,7 +952,9 @@ def verdict(cmp: dict, had_old: bool, last: bool) -> tuple[str, str]:
     wrong = [c for c in cmp["old_claims"] if c["status"] in (UNSUPPORTED, OVERTAKEN)]
     if had_old and not cmp["gain"] and not wrong:
         return KEPT_OLD, "nothing gained: only the wording would differ"
-    return REPLACED, cmp["gain"] or "it corrects what no longer held"
+    return REPLACED, cmp["gain"] or (
+        "it corrects what no longer held" if had_old else "the page had none"
+    )
 
 
 def compare_findings(cmp: dict) -> list[str]:

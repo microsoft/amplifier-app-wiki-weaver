@@ -480,7 +480,7 @@ def test_what_a_comparison_decides(old, new: int, gain: str, first: str, last: s
 
 def test_a_page_that_had_no_current_state_gains_one_unless_a_claim_is_unsupported():
     cmp, _ = dr.read_compare(compared([], 0, ""), False)
-    assert dr.verdict(cmp, False, False)[0] == dr.REPLACED
+    assert dr.verdict(cmp, False, False) == (dr.REPLACED, "the page had none")
     cmp, _ = dr.read_compare(compared([], 1), False)
     assert dr.verdict(cmp, False, False)[0] == dr.AGAIN
     assert dr.verdict(cmp, False, True)[0] == dr.KEPT_OLD
