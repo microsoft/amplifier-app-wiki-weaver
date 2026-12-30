@@ -49,7 +49,14 @@ from .lib import (
     page_files,
     wiki_work,
 )
-from .rollover import HISTORY_DIR, _scalar, add_sources, budget_for, has_history
+from .rollover import (
+    HISTORY_DIR,
+    HISTORY_ITEM_RE,
+    _scalar,
+    add_sources,
+    budget_for,
+    has_history,
+)
 from .sources import FRONTMATTER_RE, normalize_ws, read_text, source_meta, split_frontmatter
 
 STATE_DIR = ".wiki/reweave"
@@ -600,12 +607,14 @@ def _outside_citations(line: str, rxs: list[re.Pattern]) -> bool:
 
 
 def page_hits(text: str, rxs: list[re.Pattern]) -> list[tuple[int, str]]:
-    """(line number, line) for each body line where a pattern matches outside citations."""
+    """(line number, line) for each body line where a pattern matches outside citations. A line
+    of the `## History` list is code's, with the summary a dream puts beside a volume: an edit
+    there fails the History check, so it is never one."""
     m = FRONTMATTER_RE.match(text)
     skip = text[: m.end()].count("\n") if m else 0
     out = []
     for i, line in enumerate(text.split("\n"), 1):
-        if i > skip and _outside_citations(line, rxs):
+        if i > skip and not HISTORY_ITEM_RE.match(line) and _outside_citations(line, rxs):
             out.append((i, line))
     return out
 

@@ -251,7 +251,8 @@ once, then reported). A create item in a job without `_sources/` is refused
 (its quotes could not be checked).
 
 For an **edit**, the editor reads the matching lines and writes a replacement
-or a keep (`{page, line, keep, why}`) for each. A matching line left without
+or a keep (`{page, line, keep, why}`) for each. Lines of a page's `## History`
+list are never among them: code writes that list. A matching line left without
 a decision goes back to the editor once, then is listed as undecided. An edit
 may shrink a page by at most 15% or 500 characters (whichever is more) and
 grow it by at most 10% or 800 characters. A replacement that gives a line new

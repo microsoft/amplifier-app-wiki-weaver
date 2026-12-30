@@ -337,6 +337,17 @@ def test_the_editor_keeps_lines_by_number_and_every_other_matching_line_is_count
     assert rw.unaddressed_lines(wiki, item, {kettle: "all"}) == ([], 1)
 
 
+def test_a_line_of_the_history_list_is_never_an_edits_to_change():
+    """Code writes that list, and a dream puts free text beside a volume there; an edit of it
+    would fail the History check, and the item with it."""
+    vol = "history/ivo--2031-01-05--2031-01-20.md"
+    page = (
+        "---\ntitle: Ivo\n---\n\nIvo gave no reply.\n\n## History\n"
+        f"- [2031-01-05 to 2031-01-20 \u00b7 2 entries]({vol}) \u2014 Ivo asked, with no reply\n"
+    )
+    assert rw.page_hits(page, [rw.re.compile("no reply")]) == [(5, "Ivo gave no reply.")]
+
+
 # ---------------------------------------------------------------- material for a new page
 
 
