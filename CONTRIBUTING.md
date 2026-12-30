@@ -73,9 +73,18 @@ See [DEMO.md](DEMO.md) for a full demo walkthrough and [docs/](docs/) for design
 Open known gaps to batch into the next release: [docs/KNOWN-GAPS.md](docs/KNOWN-GAPS.md).
 
 **Every merge to `v4` ships to production.** Hosted Resolve builds its V4 workers
-from the tip of this branch. Staging rebuilds about every 20 minutes; production
-promotes staging's latest daily at 06:00 UTC. A revert is also a new commit, so
-it produces a new build — it does not restore the previous one.
+from the tip of this branch. A revert is also a new commit, so it produces a new
+build -- it does not restore the previous one.
+
+```mermaid
+flowchart LR
+    A["Merge to v4"] --> B["Staging build
+(~20 min)"]
+    B --> C["Production
+(06:00 UTC daily)"]
+    C --> D["Team Pulse updates
+pin to new build"]
+```
 
 **Team Pulse accepts only one pinned build.** The environment variable
 `TEAM_PULSE_CONVERSATION_V4_CLI_BUILD` must exactly match the build string a job
@@ -95,7 +104,7 @@ Coordinate every merge with the Team Pulse pin bump:
    exact string, prefix included, and clears any blocked job.
 4. After the next 06:00 UTC production refresh, verify that the next V4 job lands.
 
-**Batch changes** when possible — each merge requires a pin bump. Avoid merging
+**Batch changes** when possible -- each merge requires a pin bump. Avoid merging
 to `v4` without coordinating the pin update, or Team Pulse's wiki stops updating.
 
 ### Build string format

@@ -1,10 +1,10 @@
 # Known gaps after the reweave work
 
-Known gaps left after the reweave work (ingest lens tracking and one-run reweave), recorded here
-because this repo does not use GitHub Issues. None causes data loss. Fix them in one batch: every
-merge to `v4` is a release that needs a coordinated Team Pulse pin bump (see
-[Releasing changes on v4](../CONTRIBUTING.md#releasing-changes-on-v4)). File and line references are
-to `v4` at `2dbc657`.
+Known gaps left after the reweave work, recorded here because this repo does not
+use GitHub Issues. None causes data loss. Fix them in one batch: every merge to
+`v4` is a release that needs a coordinated Team Pulse pin bump (see
+[Releasing changes on v4](../CONTRIBUTING.md#releasing-changes-on-v4)). File and
+line references are to `v4` at `2dbc657`.
 
 Not yet exercised: a reweave inside hosted Resolve; `partial`, `blocked`, `failed` and killed
 reweave runs with real models; multi-pass runs at the real 25-item pass size with real models.
@@ -167,7 +167,7 @@ Generated with Amplifier
 - The build string is the commit date and short hash of HEAD (`build_hook.py:21`, `wiki_weaver/version.py:30-38`), so every commit changes it, documentation included. A revert is a new commit, so it is a new build, not a return to the old one.
 - Team Pulse pins one exact build string and rejects results from any other. Its V4 queue then stays blocked until the pin is moved and the blocked job is cleared.
 
-So any merge to `v4` stops that consumer unless a pin change is coordinated with it. The repository has no tags or releases a consumer could follow instead. PR #69 (open) documents the current behaviour.
+So any merge to `v4` stops that consumer unless a pin change is coordinated with it. The repository has no tags or releases a consumer could follow instead. PR #69 (merged, `87bee04`) documents the current behaviour in [CONTRIBUTING.md](../CONTRIBUTING.md#releasing-changes-on-v4).
 
 Note on the string: `wiki-weaver --version` prints `wiki-weaver YYYY.MM.DD-<sha>`, while the engine's `result.json` field `wiki_weaver_version` holds the same value without the `wiki-weaver ` prefix (`tests/test_contract_cli.py:237-238`). Do not copy that field into a pin that expects the full line.
 
