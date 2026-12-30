@@ -16,6 +16,9 @@ node's first call on a page in a run only:
     unsupported     it finds a new claim without support
     overtaken       it finds an old claim overtaken
     no-gain         it finds that nothing is gained
+    spoil-quote     it also puts a quote no source has into the new section, in the scratch file
+                    that carries it, once that section was checked
+    spoil-page      it adds a section of its own there
     junk-<node>     the comparison, or the step across the pages, answers with no JSON
     all-links       the step across the pages proposes a link from every page to every other
     edit-pages      the story step also edits the page, and another one, itself
@@ -153,6 +156,12 @@ def compare(c: Path) -> bool:
         out["unsupported_new_claims"].append({**why, **most})
     if call.on("no-gain"):
         out["gain"] = ""
+    more = f"\nIt is done {NOWHERE}.\n" if call.on("spoil-quote") else ""
+    more += "\n## Commitments\n\n- None.\n" if call.on("spoil-page") else ""
+    if more:
+        scratch = call.work / "dr_current.json"
+        cur = json.loads(scratch.read_text())
+        scratch.write_text(json.dumps({**cur, "new": cur["new"] + more}))
     assert "Seen whole" in new or not CITE.search(new)
     text = "no JSON here" if call.on("junk-compare") else json.dumps(out)
     return call.end("dream_out.json", text)

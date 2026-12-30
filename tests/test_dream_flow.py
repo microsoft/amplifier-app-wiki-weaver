@@ -391,6 +391,30 @@ def test_a_page_whose_model_step_fails_stays_as_it_was_and_due(w: Path):
     assert code == 0 and list(outcomes(data)) == [IVO]
 
 
+@pytest.mark.parametrize(
+    ("mode", "why"),
+    [("spoil-quote", "verbatim"), ("spoil-page", "would change outside its Current state")],
+)
+def test_a_page_that_fails_its_last_check_is_put_back_and_the_others_go_on(
+    w: Path, mode: str, why: str
+):
+    """The whole page is checked again before it is committed. Here the comparison changed the
+    new section, in the scratch file that carries it, after that section was checked."""
+    old = read(w, IVO)
+    code, data, _ = dream(w, "--no-across", mode=f"{mode}:{IVO}")
+    assert (code, data["verdict"]) == (rs.EXIT_PARTIAL, "partial")
+    assert outcomes(data) == {
+        IVO: ("held", "held"),
+        ROLLOUT: ("written", "replaced"),
+        WREN: ("written", "replaced"),
+    }
+    (failed,) = data["failed"]
+    assert failed["source"] == IVO and failed["failure_kind"] == "checks_failed"
+    assert "fails its checks" in failed["reason"] and why in failed["reason"]
+    assert read(w, IVO) == old and not (w / dr.previous_rel(IVO)).exists()
+    assert clean(w) and list(due(w)) == [IVO]
+
+
 def test_a_provider_that_is_down_ends_the_run_after_three_failures(w: Path):
     add_people(w, 3)
     code, data, _ = dream(w, mode="fail-story")
