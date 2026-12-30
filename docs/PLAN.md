@@ -1,7 +1,57 @@
 # WikiWeaver V4 — Plan and Design
 
-**Status:** Kicked off building (Stage 1) — feedback welcome · **Date:** 2026-09-24, revised 2026-10-02 · **Owner:** Gurkaran Singh
-**For:** Brian (team lead), Marc + Ken (Resolve), Sam (Team Pulse)
+**Status:** V4 is built and in production · **Written:** 2026-09-24 · **Status updated:** 2026-12-30
+
+This is the original design, kept because it explains why V4 works the way it does. The section below says what was built and
+what changed. The rest is as written at the time, with short notes marked *Update* where the build went another way.
+
+## Where things stand
+
+| Planned | Status |
+|---|---|
+| **Stage 1**: the working pipeline | Done |
+| **Stage 2**: running in Resolve | Done. Team Pulse moved its conversation wiki to V4 in December 2026. `main` is still V1 |
+| **Stage 3**: the learning loop | Mostly done. Every update reads the standing corrections, and `reweave` applies them to existing pages. A person can't yet answer the brief in place of the model |
+| **Stage 4**: corrections become lens | Not built. `feedback` records what people notice, but nothing acts on it yet |
+| **Stage 5**: cross-check views | Not built. Still optional |
+
+**What changed from the design:**
+
+- **Moving old entries to history replaced "sections as the unit".** The writer still gets whole pages. When a page goes over
+  its size budget, code moves its oldest entries to linked files in `history/`.
+- **Reweave was added.** It brings existing pages in line with a changed lens or a new correction. See
+  [REWEAVE.md](REWEAVE.md).
+- **There are four graphs,** not three: `init`, `ingest`, `ask` and `reweave`. Ingest also has a model step that keeps short
+  lists of key facts on a page when older entries move to history.
+
+**What the evaluations showed (December 2026):**
+
+We wrote 57 questions of the kind a team asks, answered each three times, and had two models from different companies grade the
+answers. The questions and answers quote internal conversations, so they are not in this repository.
+
+- **V4 against V1:** about 60% fewer errors (13 against 36 across 159 answers with one judge, 15 against 38 with the other), and
+  about 30% fewer input tokens per answer. V4 passed about as many questions: 32 each with one judge, and 34 against 27 with the
+  other, a lead that could be chance.
+- **V4 with search, against search alone:** better when the facts were spread across several sources, and worse when they were all
+  in one. It took 37% fewer lookups and 17% fewer input tokens per answer.
+- **Reweave:** on a test copy, it added eight missing pages about people, and matched the quality of a careful fix by hand. See
+  [REWEAVE-RESULTS.md](REWEAVE-RESULTS.md).
+
+To run a comparison on your own wiki, see [evals/README.md](../evals/README.md).
+
+**In this plan, but not built:**
+
+- Suggest lens edits from corrections and feedback, for the owner to accept or decline (Stage 4)
+- Let a person answer the brief (Stage 3)
+- A regular check of the whole wiki for near-duplicate pages, contradictions and pages nothing links to. We experimented with
+  part of this through "dreaming", a background pass that rereads the wiki, improves its summaries and flags contradictions. An
+  initial test showed limited gains, so we have put further work on it on hold
+- Update pages for unrelated sources at the same time
+- A second extraction method, to cross-check the first (Stage 5)
+
+**Known weakness:** V4 can be too cautious, and may describe something as unconfirmed when its sources say it is ready to use.
+
+Other known problems are in [KNOWN-GAPS.md](KNOWN-GAPS.md).
 
 ---
 
@@ -29,14 +79,11 @@ of it. V1 established the page structure and the index-to-summaries-to-sources s
 sources retained. V2 added the attractor pipeline and designed the lens and the reviewer in
 the loop. V3 built the evaluation harness that lets us tell whether any of it is working,
 and a pattern worth reusing: a model proposes, a cheap checker gates, failures fall back.
-The observation that sets up V4 is Brian's, from the sync:
+The observation that sets up V4 comes from work before the first wiki. The most valuable results
+came when a person gave feedback on what the system produced. Full automation meant more got done,
+but that feedback was lost. V4 is an attempt to get some of that value back.
 
-> *"The version I did before we started with the wiki — I was giving it feedback on the
-> things it would come up with. **And that's where we saw the highest value.** While being
-> able to fully automate it meant we could get more of it done, we were sacrificing that.
-> It was a trade. So the next iteration was: how can we get back some of that value?"*
-
-In a follow-up 1:1, Brian and Gurkaran aligned on three pillars: lenses known in advance,
+A follow-up discussion settled on three pillars: lenses known in advance,
 lenses drawn out by interview, and the feedback loop. That is what V4 goes after. On top of that base, four
 additions — carrying all three:
 
@@ -67,13 +114,13 @@ between deployments is the lens file.
 trust and reuse, which gets better every time someone corrects it.
 
 Both halves come from evidence rather than conviction. On the first: in the V3 four-arm
-blind evaluation this month, an agent with grep over the raw sources matched every wiki on
+blind evaluation in September 2026, an agent with grep over the raw sources matched every wiki on
 fact lookup — but on the higher-order questions (*what patterns are emerging, where is work
 duplicating, who assumes someone else is handling this*), the wikis handed the agent named
 framings it could pick up and use, while grep rebuilt the same synthesis from raw
 transcripts every single time. That is the one axis where a wiki showed an edge, and it is
-exactly where Brian said grep would struggle: *"the ideas that build up over time… where
-grep isn't even going to know the right keywords to look for."*
+exactly where the team expected grep to struggle: ideas that build up over time, where an agent
+wouldn't know which keywords to search for.
 
 On the second: the prior measurement program found that a system given real guidance — one
 person's expertise and intent, written down — closed more than half the gap between the
@@ -168,7 +215,7 @@ Each traces to something measured or decided, not to taste.
    *Evidence: this is the hint-versus-fact distinction raised in the sync. It also avoids
    the failure in the field's one controlled experiment, where pages stamped "verify against
    source" made the agent read the wiki* and *the sources — paying twice for one answer.*
-7. **Corrections persist.** Given once, honored thereafter — Ken's "best improving system"
+7. **Corrections persist.** Given once, honored thereafter — the "best improving system"
    rather than the best system.
    *Evidence: every field mitigation for compounding summary error is a human review gate,
    and full automation removes it. A persistent correction is how a person's judgment stays
@@ -253,6 +300,8 @@ those in full.
 
 ### The graphs
 
+*Update: there are now four graphs, and ingest has more steps than shown here. `pipeline/ingest.dot` is current.*
+
 Three `.dot` files, and every model call in the system lives in a box node in one of them:
 `ingest.dot` below; `init.dot` (the interview and the lens draft); `ask.dot` (read the index,
 pick pages, answer with citations). The CLI verbs are a dispatcher that launches the right
@@ -296,6 +345,8 @@ wrapper's schema says. New material becomes dated entries inside those sections,
 first. A source is never a section — its narrative lives on its summary page. A
 deterministic check holds whatever heading set the lens defines.
 
+*Update: the next paragraph was not built. Writers still get whole pages, kept to size by moving old entries to `history/`.*
+
 **Why sections are the unit of work.** The writer used to receive every selected page
 whole. Pages grow with every source that touches them, so the writer's input grew with the
 wiki — a median of 825K characters per source at 129 sources, 1.5M at the maximum, rising
@@ -332,6 +383,8 @@ on as its own piece of work rather than pre-building machinery for it now.
 
 ### The two ways a person gets in
 
+*Update: the first way below is not built. For the second, a person writes the correction file and runs `reweave`.*
+
 Neither is per-source. The field interview with a daily user was unambiguous: supervising
 every ingest was *actively harmful* — the agent takes shortcuts and touches things it
 shouldn't — and full automation was the stable state.
@@ -365,11 +418,13 @@ current version runs — or by running the graph directly. We start with the fir
 Pulse sees no change when it switches over, and move to the second because the graph is
 built for it.
 
+*Update: Resolve runs V4 through the command-line tool. Running the graph directly has not been done.*
+
 ### RepoWeaver and other wrappers
 
 RepoWeaver is the first wrapper and the pattern for the rest: it gathers a repository's story
 — PRs, commit logs, module snapshots — shapes it into markdown without any model call, drops
-it into `_inbox/`, and runs `ingest`. Brian's rule is that source-specific preparation lives
+it into `_inbox/`, and runs `ingest`. The rule is that source-specific preparation lives
 in wrappers so WikiWeaver stays general; a conversation weaver for meetings and chats would
 follow the same shape.
 
@@ -385,8 +440,11 @@ classify failures. The resolver additionally reads `.wiki/runs/ingest-*/result.j
 V4 keeps all of it (R5 and the layout above). Two additions on our side: wrapper-provided
 policy — RepoWeaver's `schema.md`, with its page types and `repos:` field — is read as a lens
 fragment, which is where that knowledge belongs; and we accept the file at both paths
-RepoWeaver might write it to. Three defects found by reading RepoWeaver's code (not by running
-it) go to Marc as a separate brief: it writes its schema to a path V1 never reads, its retry
+RepoWeaver might write it to. *Update: RepoWeaver still uses V1. In a local test it worked with V4, but V4 made `topic` pages instead of RepoWeaver's own page
+types. That has to be fixed before it moves.*
+
+Three defects found by reading RepoWeaver's code (not by running
+it) go to its owner as a separate brief: it writes its schema to a path V1 never reads, its retry
 path resolves filenames against the wrong directory, and the resolver passes `sync` two flags
 it rejects. None are V4's to fix; all pre-date it.
 
@@ -418,6 +476,8 @@ it rejects. None are V4's to fix; all pre-date it.
 
 ## 6. Sequencing
 
+*Update: this is the original schedule. See "Where things stand" at the top for what was built.*
+
 **Stage 1 is a complete, runnable system — not a prototype.** It ingests a full corpus
 unattended, produces a usable wiki, and is measured. Every stage after it adds a capability
 to something that already works.
@@ -425,7 +485,7 @@ to something that already works.
 | Stage | What ships | Done when | Target |
 |---|---|---|---|
 | **1 — the working pipeline** | The three graphs, installable and runnable end to end. Lens delivered to the writer. Checks route. Pages accumulate. The writer reads `lens/corrections/` from day one (empty at first); a `feedback` verb appends to `feedback/log.jsonl`. Run first on a 7-file smoke slice, then one epoch (E01, 31 sources), then a second epoch incrementally, then two epochs on a fresh corpus under the final page design (e01 — 129 sources under the predecessor shape — retained as the before-artifact); and on a second, personal corpus with a different lens and no code changes | Purity acceptance passes · smoke, epoch and incremental slices pass · two epochs ingest unattended on a fresh corpus under the final page design (the full corpus under that design is the first post-Stage-1 milestone) · measurements recorded per epoch — wall time, model calls, page sizes, writer input, ask cost (the scored eval against grep and V2 is deferred per the 9/30 decision; §7's "no stage waits on evals" holds) | **days, from 9/30** |
-| **2 — running in Resolve** | The four verbs and the tarball package over the same pipeline, called the way Team Pulse's current version is called. The command-line path is the bridge that keeps Team Pulse unaffected; running the graph directly is the destination, unlocked by the graph being pure — timing with Marc and Ken | One job executes in Resolve; Team Pulse can call it without noticing what changed underneath | weeks after Stage 1 — the rebuild of Team Pulse's history alone is days of jobs; see `docs/STAGE2.md` |
+| **2 — running in Resolve** | The four verbs and the tarball package over the same pipeline, called the way Team Pulse's current version is called. The command-line path is the bridge that keeps Team Pulse unaffected; running the graph directly is the destination, unlocked by the graph being pure — timing with the Resolve team | One job executes in Resolve; Team Pulse can call it without noticing what changed underneath | weeks after Stage 1 — the rebuild of Team Pulse's history alone is days of jobs; see `docs/STAGE2.md` |
 | **3 — the learning loop** | The correct path end to end, plus interactive mode for the brief | A correction given at source N is honored at source N+1, demonstrated | week 2 |
 | **4 — corrections become lens** | Lens edits proposed from accumulated corrections; the owner accepts or declines with a reason; declines feed the next pass | An owner reviews and accepts a proposed lens edit end to end | week 2–3 (gated on Stage 3 having run long enough to accumulate corrections) |
 | **5 — cross-check views** *(optional)* | A second extraction technique run in parallel with the summarizer; disagreements surface as findings | Measured against Stage 3 — adopted only if it wins | later |
@@ -454,9 +514,11 @@ with anything held for size re-ingested through the retry path. It closes:
 characters per question measured before and after. *Watch:* whether the writer needs a
 "request more sections" turn; index.md at ~250 lines.
 
+*Update: the lists below are the original notes, not current work. "Where things stand" has the current status.*
+
 **Owed for Stage 2** — conformance tests from both contracts, if not finished during the Stage 1
 run; `--limit ≤ 0` → exit 2, and hold logging when a batch is all-held; the `update` verb (OPEN
-for Marc); CI fixed before the `main` merge; the merge sequence `v4-build` → `v4`; `→ main` moves to the switch (`docs/STAGE2.md`, addendum).
+for the Resolve team); CI fixed before the `main` merge; the merge sequence `v4-build` → `v4`; `→ main` moves to the switch (`docs/STAGE2.md`, addendum).
 
 **Later, not scheduled** — picked up as the earlier stages close out:
 
@@ -472,7 +534,7 @@ for Marc); CI fixed before the `main` merge; the merge sequence `v4-build` → `
 ---
 - Page splitting, only if sections themselves grow — superseded share is 2–5%; these are live
   pages, not history bloat.
-- The grep comparison for R10 and the scored evaluation, when Brian re-prioritizes them.
+- The grep comparison for R10 and the scored evaluation, when they are re-prioritized. *Update: done in December 2026.*
 
 **Housekeeping** — retire the `smoke` corpus; the pyright error; `git add -A` in the CLI
 snapshot commit.
@@ -489,6 +551,8 @@ file; margins agreed before any run; parallel arms that each see only their own 
 prior context. It's what told us V3 wasn't paying on the axis it optimized, and it's
 shape-agnostic — it reads pages and judges answers, so it carries into V4 untouched.
 
+*Update: V4 was evaluated in December 2026 with a new runner and question set. See "Where things stand" for the results.*
+
 What it needs for V4: a V4 arm, cost recorded per stage, and more synthesis questions.
 
 Five claims, in the order they matter, and what would settle each:
@@ -502,7 +566,7 @@ Five claims, in the order they matter, and what would settle each:
 | **Pre-computed synthesis is worth the cost** | 1 | Synthesis questions against grep and V2, plus tool calls, files opened and tokens per answer against grep's baseline |
 
 Measurement runs alongside the build rather than gating it: the numbers tell us where to spend
-the next week, not whether to continue. Aligned with Brian (9/30): evals are dialed down as a
+the next week, not whether to continue. Agreed 9/30: evals are dialed down as a
 requirement, and performance is not a focus for V4. The bar is feedback that the quality is
 *as good, if not better* than what the team has now — reached by getting the plumbing working
 first, then fixing the biggest friction points. Evals are recorded from Stage 1 and inform
@@ -513,7 +577,7 @@ priorities; no stage waits on them.
 ## 8. The evidence base
 
 Everything above traces to one of three sources: the V1/V2-era A/B measurement program, the
-V3 four-arm blind evaluation we ran this month, or a verified read of the V2 branch. Figures
+V3 four-arm blind evaluation from September 2026, or a verified read of the V2 branch. Figures
 are quoted as recorded; where a metric's units aren't defined in the source, the direction and
 the decision are what carry weight.
 
@@ -524,7 +588,7 @@ the decision are what carry weight.
 **V1** built the base — the page structure, the index-to-summaries-to-sources shape, sources
 retained, citations. Steering is limited to an initial purpose, and there is no reviewer.
 
-**V2 is where much of this design already lives.** Verified against a fresh clone this week:
+**V2 is where much of this design already lives.** Verified against a fresh clone in September 2026:
 the lens directories exist; the agent-in-the-loop proxy exists, with a structurally validated
 persona and an append-only audit log; the gate modes exist, including a human console mode;
 and the gate sits *before* the writer, per segment — exactly where the measurement says it
@@ -678,6 +742,7 @@ in the build and how it was fixed, in `docs/LEARNINGS.md`; caller-facing promise
 - **Writer input grows with page size.** At 129 sources the writer's median input was 825K
   characters, max 1.51M, rising ~55% per epoch — on course to exceed the model's window
   before 215. Mitigation: sections as the unit of work (§5). Watched per epoch.
+  *Update: handled by moving old entries to `history/` instead.*
 - **No migration path.** V4 re-ingests from sources; there's no converter from an existing V1
   or V2 wiki. For anyone holding a wiki that took a week to build, that's a real cost and we're
   stating it rather than discovering it later. Sources are retained in every version, so
@@ -688,6 +753,9 @@ in the build and how it was fixed, in `docs/LEARNINGS.md`; caller-facing promise
 
 **Plan, where a question was open**
 
+*Update: Team Pulse's conversation wiki has moved to V4, which is still on the `v4` branch. `main` is still V1. RepoWeaver does need a
+change before it moves: see §5.*
+
 - **Repository.** V4 is built on the canonical `amplifier-app-wiki-weaver` repo — on a branch,
   merged to `main` at the switch (`docs/STAGE2.md`, addendum), after any lane whose worker image
   builds from `main` is pinned, so that landing there cannot swap anything by accident. The swap
@@ -697,29 +765,17 @@ in the build and how it was fixed, in `docs/LEARNINGS.md`; caller-facing promise
 - **Who adjudicates lens edits.** The person responsible for that particular system, per the
   sync. For Team Pulse specifically, we should name who that is.
 - **RepoWeaver.** Covered, not deferred: V4 keeps the layout, verbs and library helpers it
-  depends on (§5, R5), so it swaps in with no change on its side. Its own defects go to Marc as
+  depends on (§5, R5), so it swaps in with no change on its side. Its own defects go to its owner as
   a brief.
 
 **Still open**
+
+*Update: the first question is settled. A question set was written and used to compare V4 with V1 in December 2026.*
 
 - **The synthesis questions** — the class grep can't answer. Needed from whoever knows the
   corpus well enough to write them.
 - **Whether a readable layer is ever wanted.** Out of scope by decision; if wanted, it's a new
   decision recorded as one.
-
----
-
-## 10. What we need from the team
-
-**Marc and Ken**
-- Confirmation of the contract Team Pulse will be calling, so V4 lands behind it unchanged.
-- Whether running the graph directly is the preferred host once purity is demonstrated, and the
-  timing.
-- A look at the RepoWeaver defects brief (§5) — three pre-existing issues found by reading its
-  code, none of them V4's.
-
-**Sam**
-- The question shapes Team Pulse actually asks the wiki, to seed the lens.
 
 ---
 
