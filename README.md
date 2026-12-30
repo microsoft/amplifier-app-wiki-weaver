@@ -1,6 +1,9 @@
 # WikiWeaver
 
-V4 in progress — see [docs/PLAN.md](docs/PLAN.md).
+WikiWeaver turns any collection of text into a linked wiki that agents can work from.
+
+This branch, `v4`, is the current version. `main` is still V1. For why V4 is designed this way, what was built and what
+wasn't, see [docs/PLAN.md](docs/PLAN.md).
 
 When you change a wiki's lens or add a correction, pages already written stay as
 they were. **Reweave** brings those pages in line with the change, without
