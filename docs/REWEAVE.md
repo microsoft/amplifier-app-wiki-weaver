@@ -38,6 +38,30 @@ flowchart LR
     S --> R["All done:<br>record the new lens"]
 ```
 
+## Lens edits and corrections
+
+Reweave responds to two kinds of change:
+
+| Change | Use it to | Example |
+|---|---|---|
+| Edit `lens.md` | Change what the wiki covers | Add the full team list, so every team member gets a page |
+| Add a correction | Fix one specific mistake | "The wiki says Alex Kim and Alex Park are the same person. They are not." |
+
+A correction is a short file in `lens/corrections/`:
+
+```
+What's wrong: Some pages treat Alex Kim and Alex Park as one person.
+Fix: They are different people. Keep their work apart.
+Why: Confirmed by the team lead.
+Pages: (optional) the pages to fix
+```
+
+Ingest reads every correction each time it writes, so new pages follow it. But
+pages already written keep the mistake until you run a reweave. One reweave
+finds the mistake wherever it appears on existing pages and fixes it, with a
+citation for each change. The full format is in
+[Correction file format](#correction-file-format).
+
 ## Running a reweave
 
 ### In Resolve
@@ -94,8 +118,15 @@ wiki-weaver reweave --wiki ./corpus --dry-run --replan
   citations.
 - Run while an ingest is in progress. It stops at once with exit 75 instead of
   waiting, so run it between ingests.
-- Restructure a page (add or remove headings). Structure changes reach
-  existing pages only when they are next rebuilt by ingest.
+- Rewrite or reshape pages. It adds pages and fixes lines; it does not add or
+  remove headings, and it does not rewrite a page around a new emphasis. Each
+  edit is small: a page may shrink by at most 15% (or 500 characters) and grow
+  by at most 10% (or 800 characters).
+  - If the lens changes how pages are laid out, existing pages pick it up only
+    when new sources about them are ingested.
+  - If the lens changes the wiki's mission or focus, reweave fixes lines the
+    change makes wrong and adds pages it calls for, but pages keep their
+    existing emphasis. For a full reframe, rebuild the wiki.
 
 ## If something goes wrong
 
