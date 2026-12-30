@@ -37,7 +37,8 @@ Each page is one commit, with an entry in `log.md`.
 ## What it never touches
 
 - `history/`, `_sources/`, `lens.md`, `lens/corrections/` and the ledger.
-- Source summary pages, and pages of a type whose lens says `Current state: none`.
+- Source summary pages, and pages of a type whose lens says `Current state: none`
+  or names a `Turning points` section of its own.
 - The rest of a page. Before each write, code checks that every byte outside the
   two sections is as it was, with two exceptions: the summaries in the History
   list, and `sources:` in the frontmatter, which gains any source the new
@@ -164,6 +165,9 @@ wall time. `warnings[]` lists what a person should look at.
    the comparison's job, and the comparison is a model.
 10. **In a job without `_sources/`,** pages are dreamed without source text, and
     only quotes the record already holds can be used.
+11. **`## Turning points` is now the engine's own heading.** If your lens gives a
+    page type a section of that name, its pages are not dreamed and ingest no
+    longer adds to that section. Give yours another name.
 
 ---
 

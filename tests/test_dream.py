@@ -125,6 +125,22 @@ def test_a_page_that_cannot_be_read_apart_is_named_not_dreamed(w: Path):
     assert "never closes" in wrong[0]["why"] and "UTF-8" in wrong[1]["why"]
 
 
+@pytest.mark.parametrize(
+    "line", ["Sections: Turning points \u00b7 Updates", "Keep: turning points"]
+)
+def test_a_section_the_lens_calls_turning_points_is_never_replaced(w: Path, line: str):
+    """There it is the page's record, and a dream that wrote its own would lose it."""
+    lens = w / "lens.md"
+    last = "  Sections: Current work \u00b7 Commitments\n"  # of the people type: a later line wins
+    assert last in lens.read_text()
+    lens.write_text(lens.read_text().replace(last, f"{last}  {line}\n"))
+    due, wrong = dr.due_pages(w)
+    assert pages(due) == [ROLLOUT] and pages(wrong) == [IVO, WREN]
+    assert "Turning points" in wrong[0]["why"] and "of its own" in wrong[0]["why"]
+    with pytest.raises(dr.Refused, match="of its own"):
+        dr.due_pages(w, [WREN])
+
+
 def test_a_state_file_that_cannot_be_read_is_not_taken_for_empty(w: Path):
     (w / dr.STATE_REL).parent.mkdir(parents=True)
     (w / dr.STATE_REL).write_text("{ not json")

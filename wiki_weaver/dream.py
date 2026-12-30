@@ -257,6 +257,11 @@ def unfit(wiki: Path, name: str, types: dict[str, PageType]) -> tuple[str, bool]
     pt = _type_of(types, text)
     if pt is not None and not pt.current_state:
         return f"the lens gives its page type ({pt.name}) no Current state", True
+    if pt is not None and pt.allows("Turning points"):  # the page's record: not a dream's to write
+        return (
+            f"the lens gives its page type ({pt.name}) a Turning points section of its own",
+            False,
+        )
     if (line := unclosed_fence(split_frontmatter(text)[1])) is not None:
         return f"the code fence at body line {line + 1} never closes", False
     return None
