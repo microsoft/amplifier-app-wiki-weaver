@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 CITE_RE = re.compile(r'\[s(\d+): "([^"\n]+)"\]')
 BARE_CITE_RE = re.compile(r"\[s(\d+)\](?!\()")
 CURRENT_STATE_RE = re.compile(r"^##\s+current state\b", re.IGNORECASE)
+TURNING_POINTS_RE = re.compile(r"^##\s+turning points\s*$", re.IGNORECASE)
 MD_LINK_RE = re.compile(r"\[[^\]\n]*\]\((<[^>\n]+>|[^)\s]+)(?:\s+\"[^\"]*\")?\)")
 WIKILINK_RE = re.compile(r"\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]")
 MARKER_RE = re.compile(r"<!--\s*superseded:\s*\d{4}-\d{2}-\d{2}\s*-->")
@@ -50,18 +51,29 @@ def is_current_state(piece: str) -> bool:
     return bool(CURRENT_STATE_RE.match(_heading_line(piece)))
 
 
-def _without_current_state(body: str, kept: Iterable[str] = ()) -> str:
-    """Drop the `## Current state` section (heading included): the one section the
-    writer may rewrite, so it is outside the content-loss guard. The sections named in
-    ``kept`` (the lens's `Keep:` lines) go too: the kept-list checks guard them instead.
-    Sections are cut as `sections.pieces` cuts them: a heading inside a code fence is text."""
-    return "".join(p for p in pieces(without_kept(body, kept)) if not is_current_state(p))
+def is_turning_points(piece: str) -> bool:
+    """A section piece (`sections.pieces`) headed `## Turning points`. `wiki-weaver dream`
+    writes that section on a page of any type; the heading is its own, whatever the lens."""
+    return bool(TURNING_POINTS_RE.match(_heading_line(piece)))
+
+
+def _without_derived(body: str, kept: Iterable[str] = ()) -> str:
+    """Drop the `## Current state` section (heading included), which the writer may rewrite,
+    and `## Turning points`, which only a dream writes: both are derived from the record, so
+    they are outside the content-loss guard. The sections named in ``kept`` (the lens's `Keep:`
+    lines) go too: the kept-list checks guard them instead. Sections are cut as
+    `sections.pieces` cuts them: a heading inside a code fence is text."""
+    return "".join(
+        p
+        for p in pieces(without_kept(body, kept))
+        if not is_current_state(p) and not is_turning_points(p)
+    )
 
 
 def _body_lines(text: str, kept: Iterable[str] = ()) -> list[str]:
     _, body = split_frontmatter(text)
     out = []
-    for line in _without_current_state(body, kept).splitlines():
+    for line in _without_derived(body, kept).splitlines():
         s = normalize_ws(CLOSE_RE.sub("", MARKER_RE.sub("", line)))
         if s:
             out.append(s)
@@ -75,7 +87,7 @@ def _headings(
     fence (`sections.fenced`) is text, never a heading."""
     _, body = split_frontmatter(text)
     if skip_current:
-        body = _without_current_state(body, kept)
+        body = _without_derived(body, kept)
     lines = body.splitlines()
     hs = []
     for line, code in zip(lines, fenced(lines)[0], strict=True):
@@ -360,7 +372,8 @@ def _h2(text: str) -> list[str]:
 def check_section_headings(name: str, before: str | None, after: str, types: dict) -> list[str]:
     """A `##` the write added must be one the lens names for the page's type - one of its
     `Sections`, or matching its `Sections pattern`. `## Current state` is allowed unless
-    the type opts out. Source pages are exempt; a type with no set or pattern has no rule."""
+    the type opts out, and `## Turning points` (`is_turning_points`) on any type. Source pages
+    are exempt; a type with no set or pattern has no rule."""
     if name.startswith("source-"):
         return []
     from .lens import page_type_for
@@ -372,7 +385,7 @@ def check_section_headings(name: str, before: str | None, after: str, types: dic
     old = {h.lower() for h in _h2(before)} if before is not None else set()
     errs = []
     for h in _h2(after):
-        if h.lower() in old:
+        if h.lower() in old or TURNING_POINTS_RE.match(f"## {h}"):
             continue
         if CURRENT_STATE_RE.match(f"## {h}"):
             if not pt.current_state:
@@ -403,8 +416,9 @@ def _heading_marked_nearby(h: str, after: str) -> bool:
 def check_content_loss(name: str, before: str, after: str, kept: Iterable[str] = ()) -> list[str]:
     """A rewritten page may not drop >15% of its lines (superseded text stays on the page,
     so marked lines are not deletions), nor a heading unless a superseded marker sits on or
-    next to the line that keeps its text. `## Current state` is outside both rules, and so
-    are the sections named in ``kept``: `check_kept_loss` replaces them there."""
+    next to the line that keeps its text. `## Current state` and `## Turning points` are
+    outside both rules, and so are the sections named in ``kept``: `check_kept_loss` replaces
+    them there."""
     kept = list(kept)
     b, a = _body_lines(before, kept), _body_lines(after, kept)
     if not b:
@@ -632,6 +646,7 @@ CHECK_KINDS = (
     ("current state heading must read", "current_state"),
     ("current state is not the first", "current_state"),
     ("History section is maintained by code", "history"),
+    ("Turning points are written by", "turning_points"),
     ("has no Current state; added", "sections"),
     ("not a section the lens names", "sections"),
     ("frontmatter", "frontmatter"),
@@ -689,6 +704,23 @@ def run_page_checks(
     return errs
 
 
+def lint_page(
+    name: str,
+    text: str,
+    wiki: Path,
+    sources: dict[int, tuple[str, str]],
+    known: dict[int, str] | None = None,
+) -> list[str]:
+    """`lint_errors` for the one page ``name`` as ``text``."""
+    return [
+        *check_frontmatter(name, text),
+        *check_duplicate_headings(name, text),
+        *check_citations(name, text, sources, None, known),
+        *check_links(name, text, wiki),
+        *check_current_state(name, text),
+    ]
+
+
 def lint_errors(wiki: Path, known: dict[int, str] | None = None) -> tuple[list[str], list[Path]]:
     """`wiki-weaver lint`'s findings over the whole wiki, and the pages it read: every page's
     frontmatter, headings, citations (every quote against its source text: no prior, so none
@@ -703,11 +735,7 @@ def lint_errors(wiki: Path, known: dict[int, str] | None = None) -> tuple[list[s
     pages = page_files(wiki)
     for p in pages:
         text = p.read_text(encoding="utf-8", errors="replace")
-        errs += check_frontmatter(p.name, text)
-        errs += check_duplicate_headings(p.name, text)
-        errs += check_citations(p.name, text, sources, None, known)
-        errs += check_links(p.name, text, wiki)
-        errs += check_current_state(p.name, text)
+        errs += lint_page(p.name, text, wiki, sources, known)
     idx = Path(wiki) / "index.md"
     if idx.exists():
         errs += check_links("index.md", idx.read_text(encoding="utf-8"), wiki)

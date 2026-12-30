@@ -20,8 +20,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import checks as ck
+from . import derived, lists, rollover
 from . import ledger as lg
-from . import lists, rollover
 from . import result as rs
 from .index_slim import slim_index
 from .lens import parse_page_types
@@ -48,6 +48,7 @@ from .sections import pieces
 from .sources import (
     FRONTMATTER_RE,
     normalize_frontmatter,
+    normalize_ws,
     page_frontmatter,
     read_text,
     sha256_file,
@@ -742,6 +743,38 @@ def strip_current_state(text: str) -> str:
     return head + "".join(p for p in pieces(body) if not ck.is_current_state(p))
 
 
+def _put_back_turning_points(names: list[str]) -> list[str]:
+    """Ingest never changes `## Turning points`: `wiki-weaver dream` writes it from the whole
+    record, and page_select left it out of what the writer was shown. After a write, each page's
+    section goes back as `before/` has it, in its place - or off a page that had none. A line
+    the writer put there would be lost with that, so it is a finding: it belongs in the page's
+    own sections."""
+    types, found = rollover.page_types(WIKI), []
+    for name in names:
+        path, prior = contained_file(WIKI, name), wiki_work(WIKI) / "before" / name
+        if path is None:
+            continue
+        try:
+            text = path.read_bytes().decode("utf-8")  # as written: no newline translation
+            was = derived.turning_points(
+                prior.read_bytes().decode("utf-8") if prior.exists() else ""
+            )
+        except UnicodeDecodeError:
+            continue
+        mine = derived.turning_points(text)
+        had = {normalize_ws(ln) for ln in was.splitlines()}
+        added = [ln for ln in map(normalize_ws, mine.splitlines()[1:]) if ln and ln not in had]
+        fixed = derived.put(text, story=was, kept=[k.name for k in ck._kept_for(types, text)])
+        if fixed != text:
+            atomic_write_text(path, fixed, mode=stat.S_IMODE(path.stat().st_mode))
+        if added:
+            found.append(
+                f"{name}: Turning points are written by `wiki-weaver dream` and this write's "
+                f"were taken off; put what they say in the page's own sections: {added[0][:200]!r}"
+            )
+    return found
+
+
 def step_rollover() -> str:
     """After the brief, before page_select reads them: each page the brief chose that is
     over its budget moves its oldest dates into history/ volumes (wiki_weaver.rollover).
@@ -1053,6 +1086,7 @@ def step_page_select() -> str:
             # so the previous Current state is the only summary of them - shown, not stripped.
             history = rollover.has_history(text)
             body = text if history else strip_current_state(text)
+            body = derived.without(body, ck.is_turning_points)  # a dream's: never the writer's
         else:
             as_of, head, body, history = this_date, "new page - does not exist yet", "", False
         if not name.startswith("source-") and as_of:
@@ -1110,10 +1144,11 @@ def step_checks() -> str:
     cur["attempts"] += 1
     cur["stage"] = "checks"
     selected = cur["selected"]
+    turning = _put_back_turning_points(selected)
     changed = changed_paths()
     outside = [p for p in changed if p not in selected]
     cur["scope_named"] = sorted(set(cur.get("scope_named", [])) | set(outside))
-    errs = [f"wrote outside the selected pages: {p}" for p in outside]
+    errs = [f"wrote outside the selected pages: {p}" for p in outside] + turning
     if cur["summary_page"] not in changed:
         errs.append(f"source summary {cur['summary_page']} was not written")
     pages = [p for p in changed if p in selected]

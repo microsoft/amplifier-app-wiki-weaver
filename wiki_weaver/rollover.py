@@ -6,7 +6,8 @@ record passes its budget, its oldest whole dates move, unchanged, into volumes
 `history/<hub-slug>--<first>--<last>.md`, and the hub ends with a `## History` list of them.
 Volumes sit below the corpus root, so they are not pages (`lib.page_files`).
 
-- Record: the page body minus frontmatter, minus `## Current state ...`, minus `## History`.
+- Record: the page body minus frontmatter, minus `## Current state ...`, minus `## Turning
+  points`, minus `## History`.
 - Entry: a top-level `- ` bullet and its continuation lines (every indented line after it
   among them); in a section without bullets, a paragraph. A label - a paragraph of
   unindented lines above a bullet, directly or across blank lines (`_label_start`) - heads a
@@ -51,6 +52,7 @@ from .checks import (
     CLOSE_RE,
     CURRENT_STATE_RE,
     MARKER_RE,
+    TURNING_POINTS_RE,
     WIKILINK_RE,
     kept_size,
     superseded_spans,
@@ -68,8 +70,10 @@ DATE_WINDOW = 60  # an entry's own date is in its first 60 characters
 
 DATE_RE = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
 LEADING_MARKERS_RE = re.compile(rf"^(?:(?:{MARKER_RE.pattern}|{CLOSE_RE.pattern})[ \t]*)+")
+# A volume in the hub's `## History` list; a dream may add what it covers: ` \u2014 <summary>`.
 HISTORY_ITEM_RE = re.compile(
-    r"^- \[(\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2}) \u00b7 (\d+) entries\]\((history/[^)\s]+)\)$"
+    r"^- \[(\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2}) \u00b7 (\d+) entries\]\((history/[^)\s]+)\)"
+    r"(?: \u2014 (\S.*))?$"
 )
 # A label glued under a bullet's lines: one line, wholly bold, then at most `:` or `— text`.
 BOLD_LABEL_RE = re.compile(r"\*\*[^*]+\*\*(?::|[ \t]*\u2014.*)?")
@@ -84,9 +88,10 @@ LAYOUT_RES = (
 CLOSED_COMMENT_RE = re.compile(r"<!--.*?-->")
 
 # Section kinds. FIXED: the text before the first heading and `# ` sections (record; never
-# moves). STATE: `## Current state ...`. HISTORY: `## History` (regenerated). ENTRIES: every
-# other `## ` section (record; split into entries).
-FIXED, STATE, HISTORY, ENTRIES = "fixed", "state", "history", "entries"
+# moves). STATE: `## Current state ...`. STORY: `## Turning points`, a dream's (never moves,
+# outside the record). HISTORY: `## History` (regenerated). ENTRIES: every other `## ` section
+# (record; split into entries).
+FIXED, STATE, STORY, HISTORY, ENTRIES = "fixed", "state", "story", "history", "entries"
 KEPT = "kept"  # a section the lens keeps (`Keep:` lines): never moves, outside the record
 
 
@@ -241,6 +246,8 @@ def _kind(line: str) -> str:
         return FIXED
     if CURRENT_STATE_RE.match(st):
         return STATE
+    if TURNING_POINTS_RE.match(st):
+        return STORY
     return HISTORY if st == HISTORY_HEADING else ENTRIES
 
 
